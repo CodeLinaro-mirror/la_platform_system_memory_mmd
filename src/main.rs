@@ -16,8 +16,14 @@
 //!
 //! * zram
 
+mod service;
+
+use std::time::Duration;
+
+use binder::BinderFeatures;
 use log::info;
 use log::LevelFilter;
+use mmd_aidl_interface::aidl::android::os::IMmd::BnMmd;
 
 fn main() {
     let _init_success = logger::init(
@@ -25,10 +31,18 @@ fn main() {
     );
     if !mmd_flags::mmd_enabled() {
         info!("mmd is disabled");
-        return;
+        loop {
+            std::thread::sleep(Duration::MAX);
+        }
     }
 
+    let mmd_service = service::MmdService;
+    let mmd_service_binder = BnMmd::new_binder(mmd_service, BinderFeatures::default());
+    binder::add_service("mmd", mmd_service_binder.as_binder()).expect("register service");
+
     info!("mmd started");
+
+    binder::ProcessState::join_thread_pool()
 }
 
 #[cfg(test)]
