@@ -2,27 +2,32 @@ package {
     default_applicable_licenses: ["Android-Apache-2.0"],
 }
 
-cc_binary {
-    name: "mm_daemon",
+rust_defaults {
+    name: "mmd_defaults",
     srcs: [
-        "mmd.cpp",
+        "src/main.rs",
     ],
-    defaults: [
-        "aconfig_lib_cc_shared_link.defaults",
+    rustlibs: [
+        "libbinder_rs",
+        "liblogger",
+        "liblog_rust",
+        "libmmd_flags_rust",
+        "mmd_aidl_interface-rust",
     ],
-    shared_libs: [
-        "liblog",
-        "server_configurable_flags",
-    ],
-    static_libs: [
-        "mmd_flags_c_lib",
-    ],
-    cflags: [
-        "-Wall",
-        "-Werror",
-        "-Wextra",
-    ],
+}
+
+rust_binary {
+    name: "mm_daemon",
+    defaults: ["mmd_defaults"],
     stem: "mmd",
+    init_rc: ["mmd.rc"],
+}
+
+rust_test {
+    name: "mmd_unit_tests",
+    defaults: ["mmd_defaults"],
+    test_suites: ["general-tests"],
+    auto_gen_config: true,
 }
 
 aconfig_declarations {
@@ -32,7 +37,33 @@ aconfig_declarations {
     srcs: ["flags.aconfig"],
 }
 
-cc_aconfig_library {
-    name: "mmd_flags_c_lib",
+rust_aconfig_library {
+    name: "libmmd_flags_rust",
+    crate_name: "mmd_flags",
     aconfig_declarations: "mmd_flags",
+}
+
+java_aconfig_library {
+    name: "mmd_flags_lib",
+    aconfig_declarations: "mmd_flags",
+}
+
+aidl_interface {
+    name: "mmd_aidl_interface",
+    unstable: true,
+    srcs: [":mmd_aidl"],
+    local_include_dir: "aidl",
+    backend: {
+        rust: {
+            enabled: true,
+        },
+    },
+}
+
+filegroup {
+    name: "mmd_aidl",
+    srcs: [
+        "aidl/android/os/IMmd.aidl",
+    ],
+    path: "aidl",
 }
