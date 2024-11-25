@@ -14,18 +14,21 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "mmd"
+package android.os;
 
-#include <android_mmd_flags.h>
-#include <log/log.h>
-
-using android::mmd::flags::mmd_enabled;
-
-int main() {
-    if (!mmd_enabled()) {
-        ALOGI("Memory Management Daemon is not enabled, exiting");
-        return 0;
-    }
-    ALOGI("Memory Management Daemon finished running");
-    return 0;
+/**
+ * Binder interface of mmd.
+ *
+ * IMmd is oneway asynchronous API. mmd uses any information passed from outside (e.g.
+ * system_server) as hints. Hint producers don't need to wait until mmd consumes the hists.
+ */
+oneway interface IMmd {
+    /**
+     * mmd starts zram maintenance operation (e.g. zram writeback, zram recompression) if
+     * applicable.
+     *
+     * mmd expects this Binder is called on a good timing to execute the maintenance (e.g. while the
+     * system is idle).
+     */
+    void doZramMaintenance();
 }
