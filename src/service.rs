@@ -15,7 +15,6 @@
 use std::ops::DerefMut;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::time::Instant;
 
 use anyhow::Context;
 use binder::Interface;
@@ -58,7 +57,6 @@ impl IMmd for MmdService {
             match zram_recompression.mark_and_recompress::<SysfsZramApiImpl, MeminfoApiImpl>(
                 &params,
                 suspend_history,
-                Instant::now(),
                 TimeApiImpl::get_boot_time(),
             ) {
                 Ok(_) | Err(ZramRecompressionError::BackoffTime) => {}
@@ -79,7 +77,6 @@ impl IMmd for MmdService {
                 &params,
                 &stats,
                 suspend_history,
-                Instant::now(),
                 TimeApiImpl::get_boot_time(),
             ) {
                 Ok(_) | Err(ZramWritebackError::BackoffTime) | Err(ZramWritebackError::Limit) => {}

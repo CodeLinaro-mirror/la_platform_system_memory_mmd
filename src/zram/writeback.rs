@@ -23,7 +23,6 @@ mod history;
 mod tests;
 
 use std::time::Duration;
-use std::time::Instant;
 
 use crate::os::get_page_size;
 use crate::os::MeminfoApi;
@@ -141,7 +140,7 @@ fn load_current_writeback_limit<Z: SysfsZramApi>() -> Result<u64> {
 /// ZramWriteback manages zram writeback policies.
 pub struct ZramWriteback {
     history: ZramWritebackHistory,
-    last_writeback_at: Option<Instant>,
+    last_writeback_at: Option<BootTime>,
     total_zram_pages: u64,
     zram_writeback_pages: u64,
     page_size: u64,
@@ -178,11 +177,10 @@ impl ZramWriteback {
         params: &Params,
         stats: &Stats,
         suspend_history: &SuspendHistory,
-        now: Instant,
-        now_boot: BootTime,
+        now: BootTime,
     ) -> Result<()> {
         if let Some(last_at) = self.last_writeback_at {
-            if now - last_at < params.backoff_duration {
+            if now.saturating_duration_since(last_at) < params.backoff_duration {
                 return Err(Error::BackoffTime);
             }
         }
@@ -205,28 +203,14 @@ impl ZramWriteback {
                 Mode::HugeIdle,
                 suspend_history,
                 now,
-                now_boot,
             )?;
         }
         if params.idle && writeback_limit > 0 {
-            writeback_limit = self.writeback::<Z, M>(
-                writeback_limit,
-                params,
-                Mode::Idle,
-                suspend_history,
-                now,
-                now_boot,
-            )?;
+            writeback_limit =
+                self.writeback::<Z, M>(writeback_limit, params, Mode::Idle, suspend_history, now)?;
         }
         if params.huge && writeback_limit > 0 {
-            self.writeback::<Z, M>(
-                writeback_limit,
-                params,
-                Mode::Huge,
-                suspend_history,
-                now,
-                now_boot,
-            )?;
+            self.writeback::<Z, M>(writeback_limit, params, Mode::Huge, suspend_history, now)?;
         }
 
         Ok(())
@@ -266,15 +250,14 @@ impl ZramWriteback {
         params: &Params,
         mode: Mode,
         suspend_history: &SuspendHistory,
-        now: Instant,
-        now_boot: BootTime,
+        now: BootTime,
     ) -> Result<u64> {
         match mode {
             Mode::HugeIdle | Mode::Idle => {
                 let idle_age = calculate_idle_time::<M>(params.min_idle, params.max_idle)?;
                 // Adjust idle age by suspend duration.
                 let idle_age = idle_age.saturating_add(
-                    suspend_history.calculate_total_suspend_duration(idle_age, now_boot),
+                    suspend_history.calculate_total_suspend_duration(idle_age, now),
                 );
                 set_zram_idle_time::<Z>(idle_age).map_err(Error::MarkIdle)?;
             }

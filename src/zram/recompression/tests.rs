@@ -126,7 +126,6 @@ fn mark_and_recompress() {
         .mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
-            Instant::now(),
             TimeApiImpl::get_boot_time()
         )
         .is_ok());
@@ -153,8 +152,7 @@ fn mark_and_recompress_with_threshold() {
         .mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
-            Instant::now(),
-            TimeApiImpl::get_boot_time()
+            TimeApiImpl::get_boot_time(),
         )
         .is_ok());
 }
@@ -168,14 +166,13 @@ fn mark_and_recompress_before_backoff() {
     let params =
         Params { backoff_duration: Duration::from_secs(100), max_mib: 0, ..Default::default() };
     let suspend_history = SuspendHistory::new();
-    let base_time = Instant::now();
+    let base_time = TimeApiImpl::get_boot_time();
     let mut zram_recompression = ZramRecompression::new();
     assert!(zram_recompression
         .mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
             base_time,
-            TimeApiImpl::get_boot_time()
         )
         .is_ok());
     mock.recompress.checkpoint();
@@ -186,8 +183,7 @@ fn mark_and_recompress_before_backoff() {
         zram_recompression.mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
-            base_time + Duration::from_secs(99),
-            TimeApiImpl::get_boot_time()
+            base_time.checked_add(Duration::from_secs(99)).unwrap(),
         ),
         Err(Error::BackoffTime)
     ));
@@ -202,14 +198,13 @@ fn mark_and_recompress_after_backoff() {
     let params =
         Params { backoff_duration: Duration::from_secs(100), max_mib: 0, ..Default::default() };
     let suspend_history = SuspendHistory::new();
-    let base_time = Instant::now();
+    let base_time = TimeApiImpl::get_boot_time();
     let mut zram_recompression = ZramRecompression::new();
     assert!(zram_recompression
         .mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
             base_time,
-            TimeApiImpl::get_boot_time()
         )
         .is_ok());
     mock.recompress.checkpoint();
@@ -222,8 +217,7 @@ fn mark_and_recompress_after_backoff() {
         .mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
-            base_time + Duration::from_secs(100),
-            TimeApiImpl::get_boot_time()
+            base_time.checked_add(Duration::from_secs(100)).unwrap()
         )
         .is_ok());
 }
@@ -250,7 +244,6 @@ fn mark_and_recompress_idle_time() {
         .mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
-            Instant::now(),
             TimeApiImpl::get_boot_time()
         )
         .is_ok());
@@ -280,7 +273,6 @@ fn mark_and_recompress_idle_time_adjusted_by_suspend_duration() {
         .mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
-            Instant::now(),
             boot_now
         )
         .is_ok());
@@ -303,7 +295,6 @@ fn mark_and_recompress_calculate_idle_failure() {
         zram_recompression.mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
-            Instant::now(),
             TimeApiImpl::get_boot_time()
         ),
         Err(Error::CalculateIdle(_))
@@ -324,7 +315,6 @@ fn mark_and_recompress_mark_idle_failure() {
         zram_recompression.mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
-            Instant::now(),
             TimeApiImpl::get_boot_time()
         ),
         Err(Error::MarkIdle(_))
@@ -348,7 +338,6 @@ fn mark_and_recompress_skip_huge_idle() {
         .mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
-            Instant::now(),
             TimeApiImpl::get_boot_time()
         )
         .is_ok());
@@ -371,7 +360,6 @@ fn mark_and_recompress_skip_idle() {
         .mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
-            Instant::now(),
             TimeApiImpl::get_boot_time()
         )
         .is_ok());
@@ -394,7 +382,6 @@ fn mark_and_recompress_skip_huge() {
         .mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
-            Instant::now(),
             TimeApiImpl::get_boot_time()
         )
         .is_ok());
