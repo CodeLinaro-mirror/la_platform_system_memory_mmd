@@ -25,6 +25,7 @@ use std::io;
 // Files for zram general information
 const ZRAM_DISKSIZE_PATH: &str = "/sys/block/zram0/disksize";
 const ZRAM_MM_STAT_PATH: &str = "/sys/block/zram0/mm_stat";
+const ZRAM_COMP_ALGORITHM_PATH: &str = "/sys/block/zram0/comp_algorithm";
 
 // Files for memory tracking
 const ZRAM_IDLE_PATH: &str = "/sys/block/zram0/idle";
@@ -56,6 +57,9 @@ pub trait SysfsZramApi {
     fn write_disksize(contents: &str) -> io::Result<()>;
     /// Read "/sys/block/zram0/mm_stat".
     fn read_mm_stat() -> io::Result<String>;
+
+    /// Set compression algorithm.
+    fn write_comp_algorithm(contents: &str) -> io::Result<()>;
 
     /// Write contents to "/sys/block/zram0/idle".
     fn set_idle(contents: &str) -> io::Result<()>;
@@ -123,6 +127,10 @@ impl SysfsZramApi for SysfsZramApiImpl {
 
     fn recompress(contents: &str) -> io::Result<()> {
         std::fs::write(ZRAM_RECOMPRESS_PATH, contents)
+    }
+
+    fn write_comp_algorithm(contents: &str) -> io::Result<()> {
+        std::fs::write(ZRAM_COMP_ALGORITHM_PATH, contents)
     }
 }
 
