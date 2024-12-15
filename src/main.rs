@@ -52,7 +52,11 @@ fn setup_zram() -> anyhow::Result<()> {
 
     let zram_size_spec = StringProp::ZramSize.get("50%");
     let zram_size = parse_zram_size_spec(&zram_size_spec)?;
-    activate_zram::<SysfsZramApiImpl, SetupApiImpl>(zram_size)?;
+    let comp_algorithm = match StringProp::ZramCompAlgorithm.get("").as_str() {
+        "" => None,
+        s => Some(s.to_string()),
+    };
+    activate_zram::<SysfsZramApiImpl, SetupApiImpl>(zram_size, comp_algorithm)?;
     Ok(())
 }
 
