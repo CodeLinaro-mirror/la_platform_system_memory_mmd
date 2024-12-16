@@ -16,6 +16,7 @@
 
 pub mod idle;
 pub mod recompression;
+pub mod setup;
 pub mod stats;
 pub mod writeback;
 
@@ -24,6 +25,7 @@ use std::io;
 // Files for zram general information
 const ZRAM_DISKSIZE_PATH: &str = "/sys/block/zram0/disksize";
 const ZRAM_MM_STAT_PATH: &str = "/sys/block/zram0/mm_stat";
+const ZRAM_COMP_ALGORITHM_PATH: &str = "/sys/block/zram0/comp_algorithm";
 
 // Files for memory tracking
 const ZRAM_IDLE_PATH: &str = "/sys/block/zram0/idle";
@@ -51,8 +53,13 @@ const ZRAM_RECOMPRESS_PATH: &str = "/sys/block/zram0/recompress";
 pub trait SysfsZramApi {
     /// Read "/sys/block/zram0/disksize".
     fn read_disksize() -> io::Result<String>;
+    /// Write "/sys/block/zram0/disksize".
+    fn write_disksize(contents: &str) -> io::Result<()>;
     /// Read "/sys/block/zram0/mm_stat".
     fn read_mm_stat() -> io::Result<String>;
+
+    /// Set compression algorithm.
+    fn write_comp_algorithm(contents: &str) -> io::Result<()>;
 
     /// Write contents to "/sys/block/zram0/idle".
     fn set_idle(contents: &str) -> io::Result<()>;
@@ -80,6 +87,10 @@ pub struct SysfsZramApiImpl;
 impl SysfsZramApi for SysfsZramApiImpl {
     fn read_disksize() -> io::Result<String> {
         std::fs::read_to_string(ZRAM_DISKSIZE_PATH)
+    }
+
+    fn write_disksize(contents: &str) -> io::Result<()> {
+        std::fs::write(ZRAM_DISKSIZE_PATH, contents)
     }
 
     fn read_mm_stat() -> io::Result<String> {
@@ -116,6 +127,10 @@ impl SysfsZramApi for SysfsZramApiImpl {
 
     fn recompress(contents: &str) -> io::Result<()> {
         std::fs::write(ZRAM_RECOMPRESS_PATH, contents)
+    }
+
+    fn write_comp_algorithm(contents: &str) -> io::Result<()> {
+        std::fs::write(ZRAM_COMP_ALGORITHM_PATH, contents)
     }
 }
 
