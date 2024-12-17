@@ -19,14 +19,13 @@ use anyhow::Context;
 use binder::Interface;
 use binder::Result as BinderResult;
 use log::error;
-use mmd_aidl_interface::aidl::android::os::IMmd::IMmd;
-
 use mmd::os::MeminfoApiImpl;
 use mmd::zram::recompression::Error as ZramRecompressionError;
 use mmd::zram::recompression::ZramRecompression;
 use mmd::zram::writeback::Error as ZramWritebackError;
 use mmd::zram::writeback::ZramWriteback;
 use mmd::zram::SysfsZramApiImpl;
+use mmd_aidl_interface::aidl::android::os::IMmd::IMmd;
 
 use crate::properties::BoolProp;
 use crate::properties::SecondsProp;
