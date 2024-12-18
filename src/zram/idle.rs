@@ -109,10 +109,9 @@ pub fn calculate_idle_time<M: MeminfoApi>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use mockall::predicate::*;
 
+    use super::*;
     use crate::os::MockMeminfoApi;
     use crate::os::MEMINFO_API_MTX;
     use crate::zram::MockSysfsZramApi;
