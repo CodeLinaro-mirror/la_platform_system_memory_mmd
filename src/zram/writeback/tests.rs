@@ -130,7 +130,6 @@ fn mark_and_flush_pages() {
             &params,
             &stats,
             &suspend_history,
-            Instant::now(),
             TimeApiImpl::get_boot_time()
         )
         .is_ok());
@@ -147,7 +146,7 @@ fn mark_and_flush_pages_before_backoff() {
     let params = Params { backoff_duration: Duration::from_secs(100), ..Default::default() };
     let stats = Stats { orig_data_size: params.max_bytes, ..Default::default() };
     let suspend_history = SuspendHistory::new();
-    let base_time = Instant::now();
+    let base_time = TimeApiImpl::get_boot_time();
     let mut zram_writeback =
         ZramWriteback::new(DEFAULT_TOTAL_ZRAM_SIZE, DEFAULT_ZRAM_WRITEBACK_SIZE);
     assert!(zram_writeback
@@ -155,8 +154,7 @@ fn mark_and_flush_pages_before_backoff() {
             &params,
             &stats,
             &suspend_history,
-            base_time,
-            TimeApiImpl::get_boot_time()
+            base_time
         )
         .is_ok());
     mock.writeback.checkpoint();
@@ -168,8 +166,7 @@ fn mark_and_flush_pages_before_backoff() {
             &params,
             &stats,
             &suspend_history,
-            base_time + Duration::from_secs(99),
-            TimeApiImpl::get_boot_time()
+            base_time.checked_add(Duration::from_secs(99)).unwrap()
         ),
         Err(Error::BackoffTime)
     ));
@@ -186,7 +183,7 @@ fn mark_and_flush_pages_after_backoff() {
     let params = Params { backoff_duration: Duration::from_secs(100), ..Default::default() };
     let stats = Stats { orig_data_size: params.max_bytes, ..Default::default() };
     let suspend_history = SuspendHistory::new();
-    let base_time = Instant::now();
+    let base_time = TimeApiImpl::get_boot_time();
     let mut zram_writeback =
         ZramWriteback::new(DEFAULT_TOTAL_ZRAM_SIZE, DEFAULT_ZRAM_WRITEBACK_SIZE);
     assert!(zram_writeback
@@ -194,8 +191,7 @@ fn mark_and_flush_pages_after_backoff() {
             &params,
             &stats,
             &suspend_history,
-            base_time,
-            TimeApiImpl::get_boot_time()
+            base_time
         )
         .is_ok());
     mock.writeback.checkpoint();
@@ -211,8 +207,7 @@ fn mark_and_flush_pages_after_backoff() {
             &params,
             &stats,
             &suspend_history,
-            base_time + Duration::from_secs(100),
-            TimeApiImpl::get_boot_time()
+            base_time.checked_add(Duration::from_secs(100)).unwrap()
         )
         .is_ok());
 }
@@ -243,7 +238,6 @@ fn mark_and_flush_pages_idle_time() {
             &params,
             &stats,
             &suspend_history,
-            Instant::now(),
             TimeApiImpl::get_boot_time()
         )
         .is_ok());
@@ -277,7 +271,6 @@ fn mark_and_flush_pages_idle_time_adjusted_by_suspend_duration() {
             &params,
             &stats,
             &suspend_history,
-            Instant::now(),
             boot_now
         )
         .is_ok());
@@ -304,7 +297,6 @@ fn mark_and_flush_pages_calculate_idle_failure() {
             &params,
             &stats,
             &suspend_history,
-            Instant::now(),
             TimeApiImpl::get_boot_time()
         ),
         Err(Error::CalculateIdle(_))
@@ -331,7 +323,6 @@ fn mark_and_flush_pages_mark_idle_failure() {
             &params,
             &stats,
             &suspend_history,
-            Instant::now(),
             TimeApiImpl::get_boot_time()
         ),
         Err(Error::MarkIdle(_))
@@ -360,7 +351,6 @@ fn mark_and_flush_pages_skip_huge_idle() {
             &params,
             &stats,
             &suspend_history,
-            Instant::now(),
             TimeApiImpl::get_boot_time()
         )
         .is_ok());
@@ -388,7 +378,6 @@ fn mark_and_flush_pages_skip_idle() {
             &params,
             &stats,
             &suspend_history,
-            Instant::now(),
             TimeApiImpl::get_boot_time()
         )
         .is_ok());
@@ -416,7 +405,6 @@ fn mark_and_flush_pages_skip_huge() {
             &params,
             &stats,
             &suspend_history,
-            Instant::now(),
             TimeApiImpl::get_boot_time()
         )
         .is_ok());
@@ -451,7 +439,6 @@ fn mark_and_flush_pages_write_limit_from_orig_data_size() {
             &params,
             &stats,
             &suspend_history,
-            Instant::now(),
             TimeApiImpl::get_boot_time()
         )
         .is_ok());
@@ -481,7 +468,6 @@ fn mark_and_flush_pages_write_limit_from_orig_data_size_with_big_page_size() {
             &params,
             &stats,
             &suspend_history,
-            Instant::now(),
             TimeApiImpl::get_boot_time()
         )
         .is_ok());
@@ -517,7 +503,6 @@ fn mark_and_flush_pages_write_limit_capped_by_current_writeback_size() {
             &params,
             &stats,
             &suspend_history,
-            Instant::now(),
             TimeApiImpl::get_boot_time()
         )
         .is_ok());
@@ -552,7 +537,6 @@ fn mark_and_flush_pages_write_limit_capped_by_min_pages() {
             &params,
             &stats,
             &suspend_history,
-            Instant::now(),
             TimeApiImpl::get_boot_time()
         ),
         Err(Error::Limit)
@@ -589,7 +573,6 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit_with_no_log() {
             &params,
             &stats,
             &suspend_history,
-            Instant::now(),
             TimeApiImpl::get_boot_time()
         )
         .is_ok());
@@ -614,7 +597,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit() {
         1000 * DEFAULT_PAGE_SIZE,
         DEFAULT_PAGE_SIZE,
     );
-    let base_point = Instant::now();
+    let base_point = TimeApiImpl::get_boot_time();
 
     // Sets 100 as the daily limit for the first time.
     mock.write_writeback_limit.expect().with(eq("100")).times(1).returning(|_| Ok(()));
@@ -628,8 +611,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit() {
             &params,
             &stats,
             &suspend_history,
-            base_point,
-            TimeApiImpl::get_boot_time()
+            base_point
         )
         .is_ok());
 
@@ -641,8 +623,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit() {
             &params,
             &stats,
             &suspend_history,
-            base_point + Duration::from_secs(3600),
-            TimeApiImpl::get_boot_time()
+            base_point.checked_add(Duration::from_secs(3600)).unwrap()
         )
         .is_ok());
 }
@@ -666,7 +647,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit_expired() {
         1000 * DEFAULT_PAGE_SIZE,
         DEFAULT_PAGE_SIZE,
     );
-    let base_point = Instant::now();
+    let base_point = TimeApiImpl::get_boot_time();
 
     // Sets 100 as the daily limit for the first time.
     mock.write_writeback_limit.expect().with(eq("100")).times(1).returning(|_| Ok(()));
@@ -680,8 +661,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit_expired() {
             &params,
             &stats,
             &suspend_history,
-            base_point,
-            TimeApiImpl::get_boot_time()
+            base_point
         )
         .is_ok());
 
@@ -692,8 +672,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit_expired() {
             &params,
             &stats,
             &suspend_history,
-            base_point + Duration::from_secs(24 * 3600),
-            TimeApiImpl::get_boot_time()
+            base_point.checked_add(Duration::from_secs(24 * 3600)).unwrap()
         )
         .is_ok());
 }
@@ -726,7 +705,6 @@ fn mark_and_flush_pages_skip_on_write_limit() {
             &params,
             &stats,
             &suspend_history,
-            Instant::now(),
             TimeApiImpl::get_boot_time()
         )
         .is_ok());
@@ -747,7 +725,7 @@ fn mark_and_flush_pages_skip_next_by_daily_limit() {
         DEFAULT_ZRAM_WRITEBACK_SIZE,
         DEFAULT_PAGE_SIZE,
     );
-    let base_point = Instant::now();
+    let base_point = TimeApiImpl::get_boot_time();
 
     // Load updated writeback_limit as the initial value.
     mock.read_writeback_limit.expect().times(1).returning(|| Ok("100\n".to_string()));
@@ -758,8 +736,7 @@ fn mark_and_flush_pages_skip_next_by_daily_limit() {
             &params,
             &stats,
             &suspend_history,
-            base_point,
-            TimeApiImpl::get_boot_time()
+            base_point
         )
         .is_ok());
 
@@ -770,8 +747,7 @@ fn mark_and_flush_pages_skip_next_by_daily_limit() {
             &params,
             &stats,
             &suspend_history,
-            base_point + params.backoff_duration,
-            TimeApiImpl::get_boot_time()
+            base_point.checked_add(params.backoff_duration).unwrap()
         ),
         Err(Error::Limit)
     ));
@@ -788,8 +764,7 @@ fn mark_and_flush_pages_skip_next_by_daily_limit() {
             &params,
             &stats,
             &suspend_history,
-            base_point + Duration::from_secs(24 * 3600),
-            TimeApiImpl::get_boot_time()
+            base_point.checked_add(Duration::from_secs(24 * 3600)).unwrap()
         )
         .is_ok());
 }
@@ -808,7 +783,7 @@ fn mark_and_flush_pages_fails_to_record_history_by_writeback_error() {
         DEFAULT_ZRAM_WRITEBACK_SIZE,
         DEFAULT_PAGE_SIZE,
     );
-    let base_point = Instant::now();
+    let base_point = TimeApiImpl::get_boot_time();
 
     // Load updated writeback_limit as the initial value.
     mock.read_writeback_limit.expect().times(1).returning(|| Ok("100\n".to_string()));
@@ -818,8 +793,7 @@ fn mark_and_flush_pages_fails_to_record_history_by_writeback_error() {
             &params,
             &stats,
             &suspend_history,
-            base_point,
-            TimeApiImpl::get_boot_time()
+            base_point
         )
         .is_err());
 
@@ -830,8 +804,7 @@ fn mark_and_flush_pages_fails_to_record_history_by_writeback_error() {
             &params,
             &stats,
             &suspend_history,
-            base_point + params.backoff_duration,
-            TimeApiImpl::get_boot_time()
+            base_point.checked_add(params.backoff_duration).unwrap()
         ),
         Err(Error::Limit)
     ));
@@ -852,7 +825,7 @@ fn mark_and_flush_pages_fails_to_record_history_by_limit_load_error() {
         DEFAULT_ZRAM_WRITEBACK_SIZE,
         DEFAULT_PAGE_SIZE,
     );
-    let base_point = Instant::now();
+    let base_point = TimeApiImpl::get_boot_time();
 
     mock.read_writeback_limit.expect().times(1).returning(|| Ok("100\n".to_string()));
     // read writeback_limit fails just after writeback.
@@ -862,8 +835,7 @@ fn mark_and_flush_pages_fails_to_record_history_by_limit_load_error() {
             &params,
             &stats,
             &suspend_history,
-            base_point,
-            TimeApiImpl::get_boot_time()
+            base_point
         )
         .is_ok());
 
@@ -874,8 +846,7 @@ fn mark_and_flush_pages_fails_to_record_history_by_limit_load_error() {
             &params,
             &stats,
             &suspend_history,
-            base_point + params.backoff_duration,
-            TimeApiImpl::get_boot_time()
+            base_point.checked_add(params.backoff_duration).unwrap()
         ),
         Err(Error::Limit)
     ));

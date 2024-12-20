@@ -16,6 +16,12 @@
 //!
 //! libmmd cares about the type of clock is boot time or monotonic time to calculate suspend
 //! duration of the system at `crate::suspend_history` module.
+//!
+//! In Android [std::time::Instant] is based on boot time clock unlike the official rust standard
+//! library is based on monotonic clock. libmmd defines its own [BootTime] and [MonotonicTime]
+//! explicitly and refrain from depending on [std::time::Instant].
+//!
+//! https://android.googlesource.com/toolchain/android_rust/+/refs/heads/main/patches/longterm/rustc-0018-Switch-Instant-to-use-CLOCK_BOOTTIME.patch
 
 use std::time::Duration;
 
@@ -89,6 +95,13 @@ impl BootTime {
     /// This returns zero duration if `earlier` is later than this.
     pub fn saturating_duration_since(&self, earlier: Self) -> Duration {
         self.0.saturating_sub(earlier.0)
+    }
+
+    /// Returns the `BootTime` added by the duration.
+    ///
+    /// Returns `None` if overflow occurs.
+    pub fn checked_add(&self, duration: Duration) -> Option<Self> {
+        self.0.checked_add(duration).map(Self)
     }
 
     /// Returns the `BootTime` subtracted by the duration.
