@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::ops::DerefMut;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -20,32 +22,25 @@ use binder::Interface;
 use binder::Result as BinderResult;
 use log::error;
 use mmd::os::MeminfoApiImpl;
+use mmd::time::TimeApi;
+use mmd::time::TimeApiImpl;
 use mmd::zram::recompression::Error as ZramRecompressionError;
-use mmd::zram::recompression::ZramRecompression;
 use mmd::zram::writeback::Error as ZramWritebackError;
-use mmd::zram::writeback::ZramWriteback;
 use mmd::zram::SysfsZramApiImpl;
 use mmd_aidl_interface::aidl::android::os::IMmd::IMmd;
 
 use crate::properties::BoolProp;
 use crate::properties::SecondsProp;
 use crate::properties::U64Prop;
-
-struct ZramContext {
-    zram_writeback: Option<ZramWriteback>,
-    zram_recompression: Option<ZramRecompression>,
-}
+use crate::ZramContext;
 
 pub struct MmdService {
-    ctx: Mutex<ZramContext>,
+    ctx: Arc<Mutex<ZramContext>>,
 }
 
 impl MmdService {
-    pub fn new(
-        zram_writeback: Option<ZramWriteback>,
-        zram_recompression: Option<ZramRecompression>,
-    ) -> Self {
-        Self { ctx: Mutex::new(ZramContext { zram_writeback, zram_recompression }) }
+    pub fn new(ctx: Arc<Mutex<ZramContext>>) -> Self {
+        Self { ctx }
     }
 }
 
@@ -54,19 +49,24 @@ impl Interface for MmdService {}
 impl IMmd for MmdService {
     fn doZramMaintenance(&self) -> BinderResult<()> {
         let mut ctx = self.ctx.lock().expect("mmd aborts on panics");
+        let ZramContext { zram_writeback, zram_recompression, suspend_history, .. } =
+            ctx.deref_mut();
 
         // Execute recompression before writeback.
-        if let Some(zram_recompression) = ctx.zram_recompression.as_mut() {
+        if let Some(zram_recompression) = zram_recompression.as_mut() {
             let params = load_zram_recompression_params();
-            match zram_recompression
-                .mark_and_recompress::<SysfsZramApiImpl, MeminfoApiImpl>(&params, Instant::now())
-            {
+            match zram_recompression.mark_and_recompress::<SysfsZramApiImpl, MeminfoApiImpl>(
+                &params,
+                suspend_history,
+                Instant::now(),
+                TimeApiImpl::get_boot_time(),
+            ) {
                 Ok(_) | Err(ZramRecompressionError::BackoffTime) => {}
                 Err(e) => error!("failed to zram recompress: {e:?}"),
             }
         }
 
-        if let Some(zram_writeback) = ctx.zram_writeback.as_mut() {
+        if let Some(zram_writeback) = zram_writeback.as_mut() {
             let params = load_zram_writeback_params();
             let stats = match load_zram_writeback_stats() {
                 Ok(v) => v,
@@ -78,7 +78,9 @@ impl IMmd for MmdService {
             match zram_writeback.mark_and_flush_pages::<SysfsZramApiImpl, MeminfoApiImpl>(
                 &params,
                 &stats,
+                suspend_history,
                 Instant::now(),
+                TimeApiImpl::get_boot_time(),
             ) {
                 Ok(_) | Err(ZramWritebackError::BackoffTime) | Err(ZramWritebackError::Limit) => {}
                 Err(e) => error!("failed to zram writeback: {e:?}"),
