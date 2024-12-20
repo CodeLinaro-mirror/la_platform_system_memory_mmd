@@ -22,7 +22,6 @@
 mod tests;
 
 use std::time::Duration;
-use std::time::Instant;
 
 use crate::os::MeminfoApi;
 use crate::suspend_history::SuspendHistory;
@@ -103,7 +102,7 @@ enum Mode {
 
 /// [ZramRecompression] manages zram recompression policies.
 pub struct ZramRecompression {
-    last_recompress_at: Option<Instant>,
+    last_recompress_at: Option<BootTime>,
 }
 
 impl ZramRecompression {
@@ -117,29 +116,22 @@ impl ZramRecompression {
         &mut self,
         params: &Params,
         suspend_history: &SuspendHistory,
-        now: Instant,
-        now_boot: BootTime,
+        now: BootTime,
     ) -> Result<()> {
         if let Some(last_at) = self.last_recompress_at {
-            if now - last_at < params.backoff_duration {
+            if now.saturating_duration_since(last_at) < params.backoff_duration {
                 return Err(Error::BackoffTime);
             }
         }
 
         if params.huge_idle {
-            self.initiate_recompress::<Z, M>(
-                params,
-                Mode::HugeIdle,
-                suspend_history,
-                now,
-                now_boot,
-            )?;
+            self.initiate_recompress::<Z, M>(params, Mode::HugeIdle, suspend_history, now)?;
         }
         if params.idle {
-            self.initiate_recompress::<Z, M>(params, Mode::Idle, suspend_history, now, now_boot)?;
+            self.initiate_recompress::<Z, M>(params, Mode::Idle, suspend_history, now)?;
         }
         if params.huge {
-            self.initiate_recompress::<Z, M>(params, Mode::Huge, suspend_history, now, now_boot)?;
+            self.initiate_recompress::<Z, M>(params, Mode::Huge, suspend_history, now)?;
         }
 
         Ok(())
@@ -150,15 +142,14 @@ impl ZramRecompression {
         params: &Params,
         mode: Mode,
         suspend_history: &SuspendHistory,
-        now: Instant,
-        now_boot: BootTime,
+        now: BootTime,
     ) -> Result<()> {
         match mode {
             Mode::HugeIdle | Mode::Idle => {
                 let idle_age = calculate_idle_time::<M>(params.min_idle, params.max_idle)?;
                 // Adjust idle age by suspend duration.
                 let idle_age = idle_age.saturating_add(
-                    suspend_history.calculate_total_suspend_duration(idle_age, now_boot),
+                    suspend_history.calculate_total_suspend_duration(idle_age, now),
                 );
                 set_zram_idle_time::<Z>(idle_age).map_err(Error::MarkIdle)?;
             }
