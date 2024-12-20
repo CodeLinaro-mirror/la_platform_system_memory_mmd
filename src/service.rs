@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::convert::From;
 use std::ops::DerefMut;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -27,11 +29,13 @@ use mmd::zram::recompression::Error as ZramRecompressionError;
 use mmd::zram::writeback::Error as ZramWritebackError;
 use mmd::zram::SysfsZramApiImpl;
 use mmd_aidl_interface::aidl::android::os::IMmd::IMmd;
+use nix::sys::statvfs::statvfs;
 
 use crate::properties::BoolProp;
 use crate::properties::SecondsProp;
 use crate::properties::U64Prop;
 use crate::ZramContext;
+use crate::ZRAM_WRITEBACK_FILE_PATH;
 
 pub struct MmdService {
     ctx: Arc<Mutex<ZramContext>>,
@@ -99,6 +103,12 @@ fn load_zram_writeback_params() -> mmd::zram::writeback::Params {
     params.min_bytes = U64Prop::ZramWritebackMinBytes.get(params.min_bytes);
     params.max_bytes = U64Prop::ZramWritebackMaxBytes.get(params.max_bytes);
     params.max_bytes_per_day = U64Prop::ZramWritebackMaxBytesPerDay.get(params.max_bytes_per_day);
+    // min_free_diskspace_pct should be 0 ~ 100. If ZramWritebackMinFreeSpacePercentage is too big,
+    // set 100% as fallback.
+    params.min_free_diskspace_pct = U64Prop::ZramWritebackMinFreeSpacePercentage
+        .get(params.min_free_diskspace_pct as u64)
+        .try_into()
+        .unwrap_or(100);
     params
 }
 
@@ -107,9 +117,21 @@ fn load_zram_writeback_stats() -> anyhow::Result<mmd::zram::writeback::Stats> {
         mmd::zram::stats::ZramMmStat::load::<SysfsZramApiImpl>().context("load mm_stat")?;
     let bd_stat =
         mmd::zram::stats::ZramBdStat::load::<SysfsZramApiImpl>().context("load bd_stat")?;
+    let file_stat = statvfs(
+        Path::new(ZRAM_WRITEBACK_FILE_PATH)
+            .parent()
+            .expect("parent of ZRAM_WRITEBACK_FILE_PATH must be not none."),
+    )
+    .context("statvfs writeback backing file")?;
     Ok(mmd::zram::writeback::Stats {
         orig_data_size: mm_stat.orig_data_size,
         current_writeback_pages: bd_stat.bd_count_pages,
+        // libc::c_ulong and libc::fsblkcnt_t can be non-u64 on some platforms.
+        #[allow(clippy::useless_conversion)]
+        total_disksize: u64::from(file_stat.blocks()) * u64::from(file_stat.fragment_size()),
+        // libc::c_ulong and libc::fsblkcnt_t can be non-u64 on some platforms.
+        #[allow(clippy::useless_conversion)]
+        free_disksize: u64::from(file_stat.blocks_free()) * u64::from(file_stat.block_size()),
     })
 }
 
