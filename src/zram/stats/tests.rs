@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use super::*;
-
 use crate::zram::MockSysfsZramApi;
 use crate::zram::ZRAM_API_MTX;
 
