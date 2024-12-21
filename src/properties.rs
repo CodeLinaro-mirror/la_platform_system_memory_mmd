@@ -142,12 +142,14 @@ impl SecondsProp {
 #[allow(clippy::enum_variant_names)]
 pub enum StringProp {
     ZramSize,
+    ZramCompAlgorithm,
 }
 
 impl StringProp {
     fn flag_name(&self) -> &'static str {
         match self {
             Self::ZramSize => "zram.size",
+            Self::ZramCompAlgorithm => "zram.comp_algorithm",
         }
     }
 
