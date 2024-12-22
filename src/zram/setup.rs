@@ -138,21 +138,12 @@ pub enum ZramActivationError {
     /// Mkswap command failed
     #[error("mkswap failed: {0:?}")]
     MkSwap(std::process::Output),
-    /// Failed to set compression algorithm
-    #[error("failed to set compression algorithm: {0}")]
-    SetCompAlgorithm(std::io::Error),
 }
 
 /// Set up a zram device with provided parameters.
 pub fn activate_zram<Z: SysfsZramApi, S: SetupApi>(
     zram_size: u64,
-    comp_algorithm: Option<String>,
 ) -> Result<(), ZramActivationError> {
-    if let Some(comp_algorithm) = comp_algorithm {
-        Z::write_comp_algorithm(comp_algorithm.as_str())
-            .map_err(ZramActivationError::SetCompAlgorithm)?;
-    }
-
     Z::write_disksize(&zram_size.to_string()).map_err(ZramActivationError::UpdateZramDiskSize)?;
 
     let output = S::mkswap(ZRAM_DEVICE_PATH).map_err(ZramActivationError::ExecuteMkSwap)?;

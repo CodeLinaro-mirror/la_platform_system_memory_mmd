@@ -12,14 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::*;
-
 use std::sync::LockResult;
 use std::sync::MutexGuard;
 
 use mockall::predicate::*;
 use mockall::Sequence;
 
+use super::*;
 use crate::os::MockMeminfoApi;
 use crate::os::MEMINFO_API_MTX;
 use crate::zram::MockSysfsZramApi;
