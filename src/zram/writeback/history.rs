@@ -14,14 +14,15 @@
 
 use std::collections::VecDeque;
 use std::time::Duration;
-use std::time::Instant;
+
+use crate::time::BootTime;
 
 // 24 hours.
 const HISTORY_EXPIRY: Duration = Duration::from_secs(60 * 60 * 24);
 
 /// Stores the log of zram writeback size to calculate daily limit.
 pub struct ZramWritebackHistory {
-    history: VecDeque<(u64, Instant)>,
+    history: VecDeque<(u64, BootTime)>,
 }
 
 impl ZramWritebackHistory {
@@ -31,19 +32,21 @@ impl ZramWritebackHistory {
     }
 
     /// Records a new log of zram writeback.
-    pub fn record(&mut self, pages: u64, now: Instant) {
+    pub fn record(&mut self, pages: u64, now: BootTime) {
         self.history.push_back((pages, now));
     }
 
     /// Evicts expired records.
-    pub fn cleanup(&mut self, now: Instant) {
-        while !self.history.is_empty() && now - self.history.front().unwrap().1 > HISTORY_EXPIRY {
+    pub fn cleanup(&mut self, now: BootTime) {
+        while !self.history.is_empty()
+            && now.saturating_duration_since(self.history.front().unwrap().1) > HISTORY_EXPIRY
+        {
             self.history.pop_front();
         }
     }
 
     /// Calculates the daily limit of zram writeback left.
-    pub fn calculate_daily_limit(&self, max_pages_per_day: u64, now: Instant) -> u64 {
+    pub fn calculate_daily_limit(&self, max_pages_per_day: u64, now: BootTime) -> u64 {
         let pages_written = self
             .history
             .iter()
@@ -60,56 +63,82 @@ impl ZramWritebackHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time::TimeApi;
+    use crate::time::TimeApiImpl;
 
     #[test]
     fn test_calculate_daily_limit() {
         let mut history = ZramWritebackHistory::new();
-        let base_time = Instant::now();
+        let base_time = TimeApiImpl::get_boot_time();
 
         // records 1 day before is ignored.
         history.record(1, base_time);
         history.record(1, base_time);
-        history.record(2, base_time + Duration::from_secs(1));
-        history.record(3, base_time + HISTORY_EXPIRY);
-        assert_eq!(history.calculate_daily_limit(100, base_time + HISTORY_EXPIRY), 95);
+        history.record(2, base_time.checked_add(Duration::from_secs(1)).unwrap());
+        history.record(3, base_time.checked_add(HISTORY_EXPIRY).unwrap());
+        assert_eq!(
+            history.calculate_daily_limit(100, base_time.checked_add(HISTORY_EXPIRY).unwrap()),
+            95
+        );
     }
 
     #[test]
     fn test_calculate_daily_limit_empty() {
         let history = ZramWritebackHistory::new();
-        assert_eq!(history.calculate_daily_limit(100, Instant::now()), 100);
+        assert_eq!(history.calculate_daily_limit(100, TimeApiImpl::get_boot_time()), 100);
     }
 
     #[test]
     fn test_calculate_daily_limit_exceeds_max() {
         let mut history = ZramWritebackHistory::new();
-        let base_time = Instant::now();
+        let base_time = TimeApiImpl::get_boot_time();
         // records 1 day before is ignored.
         history.record(1, base_time);
-        history.record(2, base_time + Duration::from_secs(1));
-        history.record(3, base_time + HISTORY_EXPIRY);
+        history.record(2, base_time.checked_add(Duration::from_secs(1)).unwrap());
+        history.record(3, base_time.checked_add(HISTORY_EXPIRY).unwrap());
 
-        assert_eq!(history.calculate_daily_limit(1, base_time + HISTORY_EXPIRY), 0);
-        assert_eq!(history.calculate_daily_limit(2, base_time + HISTORY_EXPIRY), 0);
-        assert_eq!(history.calculate_daily_limit(3, base_time + HISTORY_EXPIRY), 0);
-        assert_eq!(history.calculate_daily_limit(4, base_time + HISTORY_EXPIRY), 0);
-        assert_eq!(history.calculate_daily_limit(5, base_time + HISTORY_EXPIRY), 0);
-        assert_eq!(history.calculate_daily_limit(6, base_time + HISTORY_EXPIRY), 1);
+        assert_eq!(
+            history.calculate_daily_limit(1, base_time.checked_add(HISTORY_EXPIRY).unwrap()),
+            0
+        );
+        assert_eq!(
+            history.calculate_daily_limit(2, base_time.checked_add(HISTORY_EXPIRY).unwrap()),
+            0
+        );
+        assert_eq!(
+            history.calculate_daily_limit(3, base_time.checked_add(HISTORY_EXPIRY).unwrap()),
+            0
+        );
+        assert_eq!(
+            history.calculate_daily_limit(4, base_time.checked_add(HISTORY_EXPIRY).unwrap()),
+            0
+        );
+        assert_eq!(
+            history.calculate_daily_limit(5, base_time.checked_add(HISTORY_EXPIRY).unwrap()),
+            0
+        );
+        assert_eq!(
+            history.calculate_daily_limit(6, base_time.checked_add(HISTORY_EXPIRY).unwrap()),
+            1
+        );
     }
 
     #[test]
     fn test_calculate_daily_limit_after_cleanup() {
         let mut history = ZramWritebackHistory::new();
-        let base_time = Instant::now();
+        let base_time = TimeApiImpl::get_boot_time();
         // records 1 day before will be cleaned up.
         history.record(1, base_time);
         history.record(1, base_time);
-        history.record(2, base_time + Duration::from_secs(1));
-        history.record(3, base_time + HISTORY_EXPIRY);
+        history.record(2, base_time.checked_add(Duration::from_secs(1)).unwrap());
+        history.record(3, base_time.checked_add(HISTORY_EXPIRY).unwrap());
 
-        history.cleanup(base_time + HISTORY_EXPIRY);
+        history.cleanup(base_time.checked_add(HISTORY_EXPIRY).unwrap());
 
         // The same result as test_calculate_daily_limit
-        assert_eq!(history.calculate_daily_limit(100, base_time + HISTORY_EXPIRY), 95);
+        assert_eq!(
+            history.calculate_daily_limit(100, base_time.checked_add(HISTORY_EXPIRY).unwrap()),
+            95
+        );
     }
 }
