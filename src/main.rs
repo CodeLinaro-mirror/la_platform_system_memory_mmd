@@ -19,11 +19,18 @@
 mod properties;
 mod service;
 
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::Duration;
+
 use binder::BinderFeatures;
 use log::error;
 use log::info;
 use log::warn;
 use log::LevelFilter;
+use mmd::suspend_history::SuspendHistory;
+use mmd::suspend_history::SuspendMonitor;
+use mmd::time::TimeApiImpl;
 use mmd::zram::recompression::is_zram_recompression_activated;
 use mmd::zram::recompression::ZramRecompression;
 use mmd::zram::setup::activate_zram;
@@ -36,10 +43,17 @@ use mmd::zram::writeback::ZramWriteback;
 use mmd::zram::SysfsZramApi;
 use mmd::zram::SysfsZramApiImpl;
 use mmd_aidl_interface::aidl::android::os::IMmd::BnMmd;
+use properties::SecondsProp;
 use rustutils::system_properties;
 
 use crate::properties::BoolProp;
 use crate::properties::StringProp;
+
+struct ZramContext {
+    zram_writeback: Option<ZramWriteback>,
+    zram_recompression: Option<ZramRecompression>,
+    suspend_history: SuspendHistory,
+}
 
 // In Android zram writeback file is always "/data/per_boot/zram_swap".
 const ZRAM_WRITEBACK_FILE_PATH: &str = "/data/per_boot/zram_swap";
@@ -140,13 +154,45 @@ fn main() {
         None
     };
 
-    let mmd_service = service::MmdService::new(zram_writeback, zram_recompression);
+    let ctx = Arc::new(Mutex::new(ZramContext {
+        zram_writeback,
+        zram_recompression,
+        suspend_history: SuspendHistory::new(),
+    }));
+
+    let mmd_service = service::MmdService::new(ctx.clone());
     let mmd_service_binder = BnMmd::new_binder(mmd_service, BinderFeatures::default());
     binder::add_service("mmd", mmd_service_binder.as_binder()).expect("register service");
+
+    let suspend_monitor_thread_handle = std::thread::spawn(move || {
+        let mut suspend_monitor = SuspendMonitor::<TimeApiImpl>::new();
+        loop {
+            // Storing suspend duration log in 1 hour interval has a good enough resolution to
+            // adjust 2 (for zram recompression) ~ 25 (for zram writeback) hours idle duration at
+            // SuspendHistory.
+            std::thread::sleep(Duration::from_secs(3600));
+
+            let max_idle_duration = std::cmp::max(
+                SecondsProp::ZramWritebackMaxIdle
+                    .get(mmd::zram::writeback::Params::default().max_idle),
+                SecondsProp::ZramRecompressionMaxIdle
+                    .get(mmd::zram::recompression::Params::default().max_idle),
+            );
+            let (suspend_duration, now_boot) = suspend_monitor.generate_suspend_duration();
+            let mut ctx = ctx.lock().expect("mmd aborts on panics");
+            ctx.suspend_history.record_suspend_duration(
+                suspend_duration,
+                now_boot,
+                max_idle_duration,
+            );
+        }
+    });
 
     info!("mmd started");
 
     binder::ProcessState::join_thread_pool();
+
+    suspend_monitor_thread_handle.join().expect("thread join");
 }
 
 /// Loads the zram writeback disk size.
