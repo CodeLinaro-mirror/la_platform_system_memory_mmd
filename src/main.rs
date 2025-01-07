@@ -33,6 +33,7 @@ use mmd::zram::setup::SetupApiImpl;
 use mmd::zram::stats::load_total_zram_size;
 use mmd::zram::writeback::is_zram_writeback_activated;
 use mmd::zram::writeback::ZramWriteback;
+use mmd::zram::SysfsZramApi;
 use mmd::zram::SysfsZramApiImpl;
 use mmd_aidl_interface::aidl::android::os::IMmd::BnMmd;
 use rustutils::system_properties;
@@ -52,6 +53,14 @@ fn setup_zram() -> anyhow::Result<()> {
 
     let zram_size_spec = StringProp::ZramSize.get("50%");
     let zram_size = parse_zram_size_spec(&zram_size_spec)?;
+    let comp_algorithm = StringProp::ZramCompAlgorithm.get("");
+    if !comp_algorithm.is_empty() {
+        if let Err(e) = SysfsZramApiImpl::write_comp_algorithm(&comp_algorithm) {
+            // Continue to utilize zram with default algorithm if specifying algorithm fails (e.g.
+            // the algorithm is not supported by the kernel).
+            error!("failed to update zram comp algorithm: {e:?}");
+        }
+    }
     activate_zram::<SysfsZramApiImpl, SetupApiImpl>(zram_size)?;
     Ok(())
 }

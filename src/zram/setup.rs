@@ -89,8 +89,7 @@ pub enum ZramSpecError {
     EmptyZramSizeSpec,
     /// Zram size percentage needs to be between 1 and 500%
     #[error(
-        "zram size percentage {0} is out of range (expected the between 1 and {})",
-        MAX_ZRAM_PERCENTAGE_ALLOWED
+        "zram size percentage {0} is out of range (expected the between 1 and {MAX_ZRAM_PERCENTAGE_ALLOWED})"
     )]
     ZramPercentageOutOfRange(u64),
     /// Parsing zram size error
