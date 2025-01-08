@@ -145,6 +145,7 @@ impl SecondsProp {
 pub enum StringProp {
     ZramSize,
     ZramCompAlgorithm,
+    ZramWritebackDeviceSize,
 }
 
 impl StringProp {
@@ -152,6 +153,7 @@ impl StringProp {
         match self {
             Self::ZramSize => "zram.size",
             Self::ZramCompAlgorithm => "zram.comp_algorithm",
+            Self::ZramWritebackDeviceSize => "zram.writeback.device_size",
         }
     }
 

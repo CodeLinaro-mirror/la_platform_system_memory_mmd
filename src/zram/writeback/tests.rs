@@ -82,11 +82,14 @@ fn default_stats(params: &Params) -> Stats {
 }
 
 #[test]
-fn test_is_zram_writeback_activated() {
+fn test_get_zram_writeback_status() {
     let mock = MockContext::new();
     mock.read_backing_dev.expect().returning(|| Ok("/dev/dm-1".to_string()));
 
-    assert!(is_zram_writeback_activated::<MockSysfsZramApi>().unwrap());
+    assert_eq!(
+        get_zram_writeback_status::<MockSysfsZramApi>().unwrap(),
+        ZramWritebackStatus::Activated
+    );
 }
 
 #[test]
@@ -94,25 +97,31 @@ fn test_load_zram_writeback_disk_size_writeback_is_not_enabled() {
     let mock = MockContext::new();
     mock.read_backing_dev.expect().returning(|| Ok("none".to_string()));
 
-    assert!(!is_zram_writeback_activated::<MockSysfsZramApi>().unwrap());
+    assert_eq!(
+        get_zram_writeback_status::<MockSysfsZramApi>().unwrap(),
+        ZramWritebackStatus::NotConfigured
+    );
 }
 
 #[test]
-fn test_is_zram_writeback_activated_writeback_is_not_supported() {
+fn test_get_zram_writeback_status_writeback_is_not_supported() {
     let mock = MockContext::new();
     mock.read_backing_dev
         .expect()
         .returning(|| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not found")));
 
-    assert!(!is_zram_writeback_activated::<MockSysfsZramApi>().unwrap());
+    assert_eq!(
+        get_zram_writeback_status::<MockSysfsZramApi>().unwrap(),
+        ZramWritebackStatus::Unsupported
+    );
 }
 
 #[test]
-fn test_is_zram_writeback_activated_failure() {
+fn test_get_zram_writeback_status_failure() {
     let mock = MockContext::new();
     mock.read_backing_dev.expect().returning(|| Err(std::io::Error::other("error")));
 
-    assert!(is_zram_writeback_activated::<MockSysfsZramApi>().is_err());
+    assert!(get_zram_writeback_status::<MockSysfsZramApi>().is_err());
 }
 
 #[test]
