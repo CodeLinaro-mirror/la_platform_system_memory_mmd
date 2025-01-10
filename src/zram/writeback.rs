@@ -23,10 +23,11 @@ mod history;
 mod tests;
 
 use std::time::Duration;
-use std::time::Instant;
 
 use crate::os::get_page_size;
 use crate::os::MeminfoApi;
+use crate::suspend_history::SuspendHistory;
+use crate::time::BootTime;
 use crate::zram::idle::calculate_idle_time;
 use crate::zram::idle::set_zram_idle_time;
 use crate::zram::writeback::history::ZramWritebackHistory;
@@ -92,6 +93,10 @@ pub struct Params {
     pub max_bytes: u64,
     /// Maximum bytes to writeback allowed in a day.
     pub max_bytes_per_day: u64,
+    /// When the percentage of free diskspace is less than min_free_diskspace_pct zram writeback
+    /// will be disabled. This should be 0 ~ 100 (%).  A value of 100% (or more) would effectively
+    /// disable writeback.
+    pub min_free_diskspace_pct: u8,
 }
 
 impl Default for Params {
@@ -112,6 +117,8 @@ impl Default for Params {
             max_bytes: 300 << 20,
             // 1 GiB
             max_bytes_per_day: 1 << 30,
+            // 10% of total disk space.
+            min_free_diskspace_pct: 10,
         }
     }
 }
@@ -123,6 +130,10 @@ pub struct Stats {
     pub orig_data_size: u64,
     /// bd_count_pages of [crate::zram::stats::ZramBdStat].
     pub current_writeback_pages: u64,
+    /// Free disk size of the backing device in bytes.
+    pub free_disksize: u64,
+    /// Total disk size of the backing device in bytes.
+    pub total_disksize: u64,
 }
 
 enum Mode {
@@ -139,7 +150,7 @@ fn load_current_writeback_limit<Z: SysfsZramApi>() -> Result<u64> {
 /// ZramWriteback manages zram writeback policies.
 pub struct ZramWriteback {
     history: ZramWritebackHistory,
-    last_writeback_at: Option<Instant>,
+    last_writeback_at: Option<BootTime>,
     total_zram_pages: u64,
     zram_writeback_pages: u64,
     page_size: u64,
@@ -175,10 +186,11 @@ impl ZramWriteback {
         &mut self,
         params: &Params,
         stats: &Stats,
-        now: Instant,
+        suspend_history: &SuspendHistory,
+        now: BootTime,
     ) -> Result<()> {
         if let Some(last_at) = self.last_writeback_at {
-            if now - last_at < params.backoff_duration {
+            if now.saturating_duration_since(last_at) < params.backoff_duration {
                 return Err(Error::BackoffTime);
             }
         }
@@ -195,20 +207,35 @@ impl ZramWriteback {
         let mut writeback_limit = load_current_writeback_limit::<Z>()?;
 
         if params.huge_idle && writeback_limit > 0 {
-            writeback_limit =
-                self.writeback::<Z, M>(writeback_limit, params, Mode::HugeIdle, now)?;
+            writeback_limit = self.writeback::<Z, M>(
+                writeback_limit,
+                params,
+                Mode::HugeIdle,
+                suspend_history,
+                now,
+            )?;
         }
         if params.idle && writeback_limit > 0 {
-            writeback_limit = self.writeback::<Z, M>(writeback_limit, params, Mode::Idle, now)?;
+            writeback_limit =
+                self.writeback::<Z, M>(writeback_limit, params, Mode::Idle, suspend_history, now)?;
         }
         if params.huge && writeback_limit > 0 {
-            self.writeback::<Z, M>(writeback_limit, params, Mode::Huge, now)?;
+            self.writeback::<Z, M>(writeback_limit, params, Mode::Huge, suspend_history, now)?;
         }
 
         Ok(())
     }
 
     fn calculate_writeback_limit(&self, params: &Params, stats: &Stats) -> u64 {
+        let min_free_disksize = stats.total_disksize * params.min_free_diskspace_pct as u64 / 100;
+        if stats.free_disksize < min_free_disksize {
+            return 0;
+        }
+
+        // Ensure that the available disk space after the writeback  does not fall below the minimum
+        // free disk space limit.
+        let limit_pages = (stats.free_disksize - min_free_disksize) / self.page_size;
+
         let min_pages = params.min_bytes / self.page_size;
         let max_pages = params.max_bytes / self.page_size;
         // All calculations are performed in basis points, 100 bps = 1.00%. The number of pages
@@ -219,7 +246,7 @@ impl ZramWriteback {
         const BPS: u64 = 100 * 100;
         let zram_utilization_bps =
             stats.orig_data_size / self.page_size * BPS / self.total_zram_pages;
-        let limit_pages = zram_utilization_bps * max_pages / BPS;
+        let limit_pages = std::cmp::min(limit_pages, zram_utilization_bps * max_pages / BPS);
 
         // And try to limit it to the approximate number of free backing device pages (if it's
         // less).
@@ -241,12 +268,16 @@ impl ZramWriteback {
         writeback_limit: u64,
         params: &Params,
         mode: Mode,
-        now: Instant,
+        suspend_history: &SuspendHistory,
+        now: BootTime,
     ) -> Result<u64> {
         match mode {
             Mode::HugeIdle | Mode::Idle => {
                 let idle_age = calculate_idle_time::<M>(params.min_idle, params.max_idle)?;
-                // TODO: adjust the idle_age by suspend duration.
+                // Adjust idle age by suspend duration.
+                let idle_age = idle_age.saturating_add(
+                    suspend_history.calculate_total_suspend_duration(idle_age, now),
+                );
                 set_zram_idle_time::<Z>(idle_age).map_err(Error::MarkIdle)?;
             }
             Mode::Huge => {}
