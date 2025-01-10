@@ -80,19 +80,6 @@ java_aconfig_library {
     aconfig_declarations: "mmd_flags",
 }
 
-java_aconfig_library {
-    name: "mmd_flags_lib_configinfrastructure",
-    min_sdk_version: "34",
-    apex_available: [
-        "com.android.configinfrastructure",
-    ],
-    aconfig_declarations: "mmd_flags",
-    sdk_version: "core_platform",
-    libs: [
-        "fake_device_config",
-    ],
-}
-
 aidl_interface {
     name: "mmd_aidl_interface",
     unstable: true,
