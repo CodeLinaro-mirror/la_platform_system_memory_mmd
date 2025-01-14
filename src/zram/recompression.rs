@@ -72,8 +72,8 @@ pub struct Params {
     pub idle: bool,
     /// Whether recompress huge pages or not.
     pub huge: bool,
-    /// Maximum size in MiB to recompress.
-    pub max_mib: u64,
+    /// The minimum size in bytes of zram pages to be considered for recompression.
+    pub threshold_bytes: u64,
 }
 
 impl Default for Params {
@@ -88,8 +88,8 @@ impl Default for Params {
             huge_idle: true,
             idle: true,
             huge: true,
-            // 1 GiB
-            max_mib: 1024,
+            // 1 KiB
+            threshold_bytes: 1024,
         }
     }
 }
@@ -162,8 +162,8 @@ impl ZramRecompression {
             Mode::Huge => "huge",
         };
 
-        let trigger = if params.max_mib > 0 {
-            format!("type={} threshold={}", mode, params.max_mib)
+        let trigger = if params.threshold_bytes > 0 {
+            format!("type={} threshold={}", mode, params.threshold_bytes)
         } else {
             format!("type={mode}")
         };
