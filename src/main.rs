@@ -88,7 +88,7 @@ fn setup_zram_writeback() -> anyhow::Result<()> {
 
     // TODO(b/375432644): consider free space for disabling/adjusting writeback device size.
     let backing_device_size_spec =
-        StringProp::ZramWritebackDeviceSize.get(&DEFAULT_WRITEBACK_DEVICE_SIZE.to_string());
+        StringProp::ZramWritebackDeviceSize.get(&DEFAULT_WRITEBACK_DEVICE_SIZE);
     let partition_stat = statvfs("/data")?;
     let backing_device_size = parse_size_spec(
         &backing_device_size_spec,

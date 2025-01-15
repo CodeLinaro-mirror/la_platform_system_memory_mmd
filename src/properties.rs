@@ -157,7 +157,7 @@ impl StringProp {
         }
     }
 
-    pub fn get(&self, default: &str) -> String {
+    pub fn get<T: ToString + ?Sized>(&self, default: &T) -> String {
         read(self.flag_name()).unwrap_or_else(|| default.to_string())
     }
 }
@@ -217,5 +217,13 @@ mod tests {
             SecondsProp::ZramWritebackBackoff.get(Duration::from_secs(12345)),
             Duration::from_secs(12345)
         );
+    }
+
+    #[test]
+    fn string_prop_from_default() {
+        // We can't test system properties directly. Just a unit test for
+        // default value.
+        assert_eq!(StringProp::ZramSize.get("1%"), "1%");
+        assert_eq!(StringProp::ZramSize.get(&1024), "1024");
     }
 }
