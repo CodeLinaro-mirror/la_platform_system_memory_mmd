@@ -15,6 +15,7 @@
 //! This is library part of mmd which does not depends on Android specific APIs.
 
 pub mod os;
+pub mod size_spec;
 pub mod suspend_history;
 pub mod time;
 pub mod zram;
