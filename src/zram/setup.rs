@@ -21,17 +21,21 @@
 #[cfg(test)]
 mod tests;
 
+use std::cell::Cell;
+use std::fs::File;
+use std::fs::Permissions;
 use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 
-use crate::os::get_page_count;
-use crate::os::get_page_size;
+use dm::loopdevice;
+
+use crate::os::fallocate;
 use crate::zram::SysfsZramApi;
 
 const MKSWAP_BIN_PATH: &str = "/system/bin/mkswap";
 const ZRAM_DEVICE_PATH: &str = "/dev/block/zram0";
 const PROC_SWAPS_PATH: &str = "/proc/swaps";
-
-const MAX_ZRAM_PERCENTAGE_ALLOWED: u64 = 500;
 
 /// [SetupApi] is the mockable interface for swap operations.
 #[cfg_attr(test, mockall::automock)]
@@ -42,6 +46,11 @@ pub trait SetupApi {
     fn swapon(device_path: &std::ffi::CStr) -> io::Result<()>;
     /// Read swaps areas in use.
     fn read_swap_areas() -> io::Result<String>;
+    /// Set up a new loop device for a backing file with size.
+    fn attach_loop_device(
+        file_path: &Path,
+        device_size: u64,
+    ) -> anyhow::Result<loopdevice::LoopDevice>;
 }
 
 /// The implementation of [SetupApi].
@@ -65,6 +74,18 @@ impl SetupApi for SetupApiImpl {
     fn read_swap_areas() -> io::Result<String> {
         std::fs::read_to_string(PROC_SWAPS_PATH)
     }
+
+    fn attach_loop_device(
+        file_path: &Path,
+        device_size: u64,
+    ) -> anyhow::Result<loopdevice::LoopDevice> {
+        loopdevice::attach(
+            file_path,
+            0,
+            device_size,
+            &loopdevice::LoopConfigOptions { direct_io: true, writable: true, autoclear: true },
+        )
+    }
 }
 
 /// Whether or not zram is already set up on the device.
@@ -79,48 +100,6 @@ pub fn is_zram_swap_activated<S: SetupApi>() -> io::Result<bool> {
         }
     }
     Ok(false)
-}
-
-/// Error from [parse_zram_size_spec].
-#[derive(Debug, thiserror::Error)]
-pub enum ZramSpecError {
-    /// Zram size was not specified
-    #[error("zram size is not specified")]
-    EmptyZramSizeSpec,
-    /// Zram size percentage needs to be between 1 and 500%
-    #[error(
-        "zram size percentage {0} is out of range (expected the between 1 and {MAX_ZRAM_PERCENTAGE_ALLOWED})"
-    )]
-    ZramPercentageOutOfRange(u64),
-    /// Parsing zram size error
-    #[error("zram size is not an int: {0}")]
-    ParseZramSize(#[from] std::num::ParseIntError),
-}
-
-/// Parse zram size that can be specified by a percentage or an absolute value.
-pub fn parse_zram_size_spec(spec: &str) -> Result<u64, ZramSpecError> {
-    parse_size_spec_with_page_info(spec, get_page_size(), get_page_count())
-}
-
-fn parse_size_spec_with_page_info(
-    spec: &str,
-    system_page_size: u64,
-    system_page_count: u64,
-) -> Result<u64, ZramSpecError> {
-    if spec.is_empty() {
-        return Err(ZramSpecError::EmptyZramSizeSpec);
-    }
-
-    if let Some(percentage_str) = spec.strip_suffix('%') {
-        let percentage = percentage_str.parse::<u64>()?;
-        if percentage == 0 || percentage > MAX_ZRAM_PERCENTAGE_ALLOWED {
-            return Err(ZramSpecError::ZramPercentageOutOfRange(percentage));
-        }
-        return Ok(system_page_count * percentage / 100 * system_page_size);
-    }
-
-    let zram_size = spec.parse::<u64>()?;
-    Ok(zram_size)
 }
 
 /// Error from [activate].
@@ -155,5 +134,54 @@ pub fn activate_zram<Z: SysfsZramApi, S: SetupApi>(
         .expect("device path should have no nul characters");
     S::swapon(&zram_device_path_cstring).map_err(ZramActivationError::SwapOn)?;
 
+    Ok(())
+}
+
+/// Error from [set_up_zram_backing_device].
+#[derive(Debug, thiserror::Error)]
+pub enum WritebackDeviceSetupError {
+    /// Failed to create backing file
+    #[error("failed to create backing file: {0}")]
+    CreateBackingFile(std::io::Error),
+    /// Failed to create the backing device
+    #[error("failed to create backing device: {0}")]
+    CreateBackingDevice(anyhow::Error),
+    /// Failed to set up zram backing device
+    #[error("failed to set up zram backing device: {0}")]
+    Setup(std::io::Error),
+}
+
+/// Set up a zram backing device with provided file path and size.
+pub fn set_up_zram_backing_device<Z: SysfsZramApi, S: SetupApi>(
+    file_path: &Path,
+    device_size: u64,
+) -> std::result::Result<(), WritebackDeviceSetupError> {
+    let swap_file =
+        File::create(file_path).map_err(WritebackDeviceSetupError::CreateBackingFile)?;
+    let success = Cell::new(false);
+    scopeguard::defer! {
+        // TODO(b/390004071): Always unlink the zram swap file when the mmd service doesn't need to
+        // read the swap file anymore.
+        if !success.get() {
+            let _ = std::fs::remove_file(file_path);
+        }
+    }
+    std::fs::set_permissions(file_path, Permissions::from_mode(0o600))
+        .map_err(WritebackDeviceSetupError::CreateBackingFile)?;
+
+    fallocate(&swap_file, device_size).map_err(WritebackDeviceSetupError::CreateBackingFile)?;
+
+    let loop_device = S::attach_loop_device(file_path, device_size)
+        .map_err(WritebackDeviceSetupError::CreateBackingDevice)?;
+
+    // TODO(b/375432644): ConfigureIoScheduler
+    // TODO(b/375432644): ConfigureQueueDepth
+
+    Z::write_backing_dev(
+        loop_device.path.to_str().expect("loop device path should be valid unicode"),
+    )
+    .map_err(WritebackDeviceSetupError::Setup)?;
+
+    success.set(true);
     Ok(())
 }
