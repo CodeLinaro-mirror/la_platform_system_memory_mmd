@@ -32,6 +32,8 @@ use crate::properties::BoolProp;
 use crate::properties::SecondsProp;
 use crate::properties::U64Prop;
 use crate::ZramContext;
+use crate::DEFAULT_ZRAM_RECOMPRESSION_ENABLED;
+use crate::DEFAULT_ZRAM_WRITEBACK_ENABLED;
 
 pub struct MmdService {
     ctx: Arc<Mutex<ZramContext>>,
@@ -52,35 +54,41 @@ impl IMmd for MmdService {
             ctx.deref_mut();
 
         // Execute recompression before writeback.
-        if let Some(zram_recompression) = zram_recompression.as_mut() {
-            let params = load_zram_recompression_params();
-            match zram_recompression.mark_and_recompress::<SysfsZramApiImpl, MeminfoApiImpl>(
-                &params,
-                suspend_history,
-                TimeApiImpl::get_boot_time(),
-            ) {
-                Ok(_) | Err(ZramRecompressionError::BackoffTime) => {}
-                Err(e) => error!("failed to zram recompress: {e:?}"),
+        if BoolProp::ZramRecompressionEnabled.get(DEFAULT_ZRAM_RECOMPRESSION_ENABLED) {
+            if let Some(zram_recompression) = zram_recompression.as_mut() {
+                let params = load_zram_recompression_params();
+                match zram_recompression.mark_and_recompress::<SysfsZramApiImpl, MeminfoApiImpl>(
+                    &params,
+                    suspend_history,
+                    TimeApiImpl::get_boot_time(),
+                ) {
+                    Ok(_) | Err(ZramRecompressionError::BackoffTime) => {}
+                    Err(e) => error!("failed to zram recompress: {e:?}"),
+                }
             }
         }
 
-        if let Some(zram_writeback) = zram_writeback.as_mut() {
-            let params = load_zram_writeback_params();
-            let stats = match load_zram_writeback_stats() {
-                Ok(v) => v,
-                Err(e) => {
-                    error!("failed to load zram writeback stats: {e:?}");
-                    return Ok(());
+        if BoolProp::ZramWritebackEnabled.get(DEFAULT_ZRAM_WRITEBACK_ENABLED) {
+            if let Some(zram_writeback) = zram_writeback.as_mut() {
+                let params = load_zram_writeback_params();
+                let stats = match load_zram_writeback_stats() {
+                    Ok(v) => v,
+                    Err(e) => {
+                        error!("failed to load zram writeback stats: {e:?}");
+                        return Ok(());
+                    }
+                };
+                match zram_writeback.mark_and_flush_pages::<SysfsZramApiImpl, MeminfoApiImpl>(
+                    &params,
+                    &stats,
+                    suspend_history,
+                    TimeApiImpl::get_boot_time(),
+                ) {
+                    Ok(_)
+                    | Err(ZramWritebackError::BackoffTime)
+                    | Err(ZramWritebackError::Limit) => {}
+                    Err(e) => error!("failed to zram writeback: {e:?}"),
                 }
-            };
-            match zram_writeback.mark_and_flush_pages::<SysfsZramApiImpl, MeminfoApiImpl>(
-                &params,
-                &stats,
-                suspend_history,
-                TimeApiImpl::get_boot_time(),
-            ) {
-                Ok(_) | Err(ZramWritebackError::BackoffTime) | Err(ZramWritebackError::Limit) => {}
-                Err(e) => error!("failed to zram writeback: {e:?}"),
             }
         }
 
