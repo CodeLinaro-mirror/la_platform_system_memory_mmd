@@ -143,6 +143,6 @@ fn load_zram_recompression_params() -> mmd::zram::recompression::Params {
     params.huge_idle = BoolProp::ZramRecompressionHugeIdleEnabled.get(params.huge_idle);
     params.idle = BoolProp::ZramRecompressionIdleEnabled.get(params.idle);
     params.huge = BoolProp::ZramRecompressionHugeEnabled.get(params.huge);
-    params.max_mib = U64Prop::ZramRecompressionThresholdMib.get(params.max_mib);
+    params.threshold_bytes = U64Prop::ZramRecompressionThresholdBytes.get(params.threshold_bytes);
     params
 }
