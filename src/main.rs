@@ -94,9 +94,14 @@ fn setup_zram_writeback() -> anyhow::Result<()> {
     let partition_stat = statvfs("/data")?;
     let backing_device_size = parse_size_spec(
         &backing_device_size_spec,
+        // Fragment size isn't a commonly used term in file systems on linux, in most other cases
+        // than NFS they are equal to block size. However POSIX defines the unit of f_blocks as
+        // f_frsize.
+        // https://man7.org/linux/man-pages/man3/statvfs.3.html
+        // We prioritize following POSIX compatibility than readability on codebase here.
         // libc::c_ulong and libc::fsblkcnt_t can be non-u64 on some platforms for statvfs fields.
         #[allow(clippy::useless_conversion)]
-        u64::from(partition_stat.block_size()),
+        u64::from(partition_stat.fragment_size()),
         // libc::c_ulong and libc::fsblkcnt_t can be non-u64 on some platforms for statvfs fields.
         #[allow(clippy::useless_conversion)]
         u64::from(partition_stat.blocks()),
