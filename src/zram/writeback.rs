@@ -61,14 +61,31 @@ pub enum Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
+/// Current zram writeback setup status
+#[derive(Debug, PartialEq)]
+pub enum ZramWritebackStatus {
+    /// Zram writeback is not supported by the kernel.
+    Unsupported,
+    /// Zram writeback is supported but not configured yet.
+    NotConfigured,
+    /// Zram writeback was already activated.
+    Activated,
+}
+
 /// Whether the zram writeback is activated on the device or not.
-pub fn is_zram_writeback_activated<Z: SysfsZramApi>() -> std::io::Result<bool> {
+pub fn get_zram_writeback_status<Z: SysfsZramApi>() -> std::io::Result<ZramWritebackStatus> {
     match Z::read_backing_dev() {
         // If /sys/block/zram0/backing_dev is "none", zram writeback is not configured yet.
-        Ok(backing_dev) => Ok(backing_dev != "none"),
+        Ok(backing_dev) => {
+            if backing_dev.trim() == "none" {
+                Ok(ZramWritebackStatus::NotConfigured)
+            } else {
+                Ok(ZramWritebackStatus::Activated)
+            }
+        }
         // If it can't access /sys/block/zram0/backing_dev, zram writeback feature is disabled on
         // the kernel.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ZramWritebackStatus::Unsupported),
         Err(e) => Err(e),
     }
 }

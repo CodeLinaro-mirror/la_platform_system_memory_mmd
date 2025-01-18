@@ -28,6 +28,9 @@ rust_defaults {
         "src/lib.rs",
     ],
     rustlibs: [
+        "libanyhow",
+        "libscopeguard",
+        "libdm_rust",
         "liblibc",
         "libmockall",
         "libnix",
@@ -60,6 +63,9 @@ rust_test_host {
     name: "libmmd_unit_tests",
     defaults: ["libmmd_defaults"],
     test_suites: ["general-tests"],
+    rustlibs: [
+        "libtempfile",
+    ],
 }
 
 aconfig_declarations {
