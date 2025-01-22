@@ -80,7 +80,6 @@ pub enum U64Prop {
     ZramWritebackMinBytes,
     ZramWritebackMaxBytes,
     ZramWritebackMaxBytesPerDay,
-    ZramWritebackMinFreeSpacePercentage,
     ZramRecompressionThresholdBytes,
 }
 
@@ -90,7 +89,6 @@ impl U64Prop {
             Self::ZramWritebackMinBytes => "zram.writeback.min_bytes",
             Self::ZramWritebackMaxBytes => "zram.writeback.max_bytes",
             Self::ZramWritebackMaxBytesPerDay => "zram.writeback.max_bytes_per_day",
-            Self::ZramWritebackMinFreeSpacePercentage => "zram.writeback.min_free_space_pct",
             Self::ZramRecompressionThresholdBytes => "zram.recompression.threshold_bytes",
         }
     }
@@ -145,6 +143,7 @@ impl SecondsProp {
 pub enum StringProp {
     ZramSize,
     ZramCompAlgorithm,
+    ZramWritebackDeviceSize,
 }
 
 impl StringProp {
@@ -152,6 +151,7 @@ impl StringProp {
         match self {
             Self::ZramSize => "zram.size",
             Self::ZramCompAlgorithm => "zram.comp_algorithm",
+            Self::ZramWritebackDeviceSize => "zram.writeback.device_size",
         }
     }
 

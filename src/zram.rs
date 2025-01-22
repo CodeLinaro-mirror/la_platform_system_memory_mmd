@@ -66,6 +66,8 @@ pub trait SysfsZramApi {
 
     /// Read "/sys/block/zram0/backing_dev".
     fn read_backing_dev() -> io::Result<String>;
+    /// Write "/sys/block/zram0/backing_dev".
+    fn write_backing_dev(contents: &str) -> io::Result<()>;
     /// Write contents to "/sys/block/zram0/writeback".
     fn writeback(contents: &str) -> io::Result<()>;
     /// Write contents to "/sys/block/zram0/writeback_limit".
@@ -103,6 +105,10 @@ impl SysfsZramApi for SysfsZramApiImpl {
 
     fn read_backing_dev() -> io::Result<String> {
         std::fs::read_to_string(ZRAM_BACKING_DEV_PATH)
+    }
+
+    fn write_backing_dev(contents: &str) -> io::Result<()> {
+        std::fs::write(ZRAM_BACKING_DEV_PATH, contents)
     }
 
     fn writeback(contents: &str) -> io::Result<()> {
