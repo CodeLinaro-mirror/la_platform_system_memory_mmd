@@ -144,6 +144,7 @@ pub enum StringProp {
     ZramSize,
     ZramCompAlgorithm,
     ZramWritebackDeviceSize,
+    ZramRecompressionAlgorithm,
 }
 
 impl StringProp {
@@ -152,6 +153,7 @@ impl StringProp {
             Self::ZramSize => "zram.size",
             Self::ZramCompAlgorithm => "zram.comp_algorithm",
             Self::ZramWritebackDeviceSize => "zram.writeback.device_size",
+            Self::ZramRecompressionAlgorithm => "zram.recompression.algorithm",
         }
     }
 
