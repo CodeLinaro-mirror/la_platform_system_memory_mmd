@@ -49,11 +49,31 @@ pub enum Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
-/// Check whether zram recompression is activated by checking "/sys/block/zram0/recomp_algorithm".
-pub fn is_zram_recompression_activated<Z: SysfsZramApi>() -> std::io::Result<bool> {
+/// Current zram recompression setup status
+#[derive(Debug, PartialEq)]
+pub enum ZramRecompressionStatus {
+    /// Zram writeback is not supported by the kernel.
+    Unsupported,
+    /// Zram recompression is supported but not configured yet.
+    NotConfigured,
+    /// Zram recompression was already activated.
+    Activated,
+}
+
+/// Check zram recompression setup status by reading `/sys/block/zram0/recomp_algorithm`.
+pub fn get_zram_recompression_status<Z: SysfsZramApi>() -> std::io::Result<ZramRecompressionStatus>
+{
     match Z::read_recomp_algorithm() {
-        Ok(recomp_algorithm) => Ok(!recomp_algorithm.is_empty()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Ok(recomp_algorithm) => {
+            if recomp_algorithm.is_empty() {
+                Ok(ZramRecompressionStatus::NotConfigured)
+            } else {
+                Ok(ZramRecompressionStatus::Activated)
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(ZramRecompressionStatus::Unsupported)
+        }
         Err(e) => Err(e),
     }
 }
