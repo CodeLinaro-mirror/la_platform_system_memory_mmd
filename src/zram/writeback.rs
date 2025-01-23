@@ -110,10 +110,6 @@ pub struct Params {
     pub max_bytes: u64,
     /// Maximum bytes to writeback allowed in a day.
     pub max_bytes_per_day: u64,
-    /// When the percentage of free diskspace is less than min_free_diskspace_pct zram writeback
-    /// will be disabled. This should be 0 ~ 100 (%).  A value of 100% (or more) would effectively
-    /// disable writeback.
-    pub min_free_diskspace_pct: u8,
 }
 
 impl Default for Params {
@@ -134,8 +130,6 @@ impl Default for Params {
             max_bytes: 300 << 20,
             // 1 GiB
             max_bytes_per_day: 1 << 30,
-            // 10% of total disk space.
-            min_free_diskspace_pct: 10,
         }
     }
 }
@@ -147,10 +141,6 @@ pub struct Stats {
     pub orig_data_size: u64,
     /// bd_count_pages of [crate::zram::stats::ZramBdStat].
     pub current_writeback_pages: u64,
-    /// Free disk size of the backing device in bytes.
-    pub free_disksize: u64,
-    /// Total disk size of the backing device in bytes.
-    pub total_disksize: u64,
 }
 
 enum Mode {
@@ -244,15 +234,6 @@ impl ZramWriteback {
     }
 
     fn calculate_writeback_limit(&self, params: &Params, stats: &Stats) -> u64 {
-        let min_free_disksize = stats.total_disksize * params.min_free_diskspace_pct as u64 / 100;
-        if stats.free_disksize < min_free_disksize {
-            return 0;
-        }
-
-        // Ensure that the available disk space after the writeback  does not fall below the minimum
-        // free disk space limit.
-        let limit_pages = (stats.free_disksize - min_free_disksize) / self.page_size;
-
         let min_pages = params.min_bytes / self.page_size;
         let max_pages = params.max_bytes / self.page_size;
         // All calculations are performed in basis points, 100 bps = 1.00%. The number of pages
@@ -263,7 +244,7 @@ impl ZramWriteback {
         const BPS: u64 = 100 * 100;
         let zram_utilization_bps =
             stats.orig_data_size / self.page_size * BPS / self.total_zram_pages;
-        let limit_pages = std::cmp::min(limit_pages, zram_utilization_bps * max_pages / BPS);
+        let limit_pages = zram_utilization_bps * max_pages / BPS;
 
         // And try to limit it to the approximate number of free backing device pages (if it's
         // less).

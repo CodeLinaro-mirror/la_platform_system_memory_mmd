@@ -70,6 +70,8 @@ const ZRAM_WRITEBACK_FILE_PATH: &str = "/data/per_boot/zram_swap";
 // Default writeback device size of 1G.
 const DEFAULT_WRITEBACK_DEVICE_SIZE: u64 = 1 << 30;
 
+const DEFAULT_ZRAM_RECOMPRESSION_ENABLED: bool = false;
+
 const MAX_ZRAM_PERCENTAGE_ALLOWED: u64 = 500;
 const MAX_WRITEBACK_SIZE_PERCENTAGE_ALLOWED: u64 = 100;
 
@@ -88,13 +90,18 @@ fn setup_zram_writeback() -> anyhow::Result<()> {
 
     // TODO(b/375432644): consider free space for disabling/adjusting writeback device size.
     let backing_device_size_spec =
-        StringProp::ZramWritebackDeviceSize.get(&DEFAULT_WRITEBACK_DEVICE_SIZE.to_string());
+        StringProp::ZramWritebackDeviceSize.get(&DEFAULT_WRITEBACK_DEVICE_SIZE);
     let partition_stat = statvfs("/data")?;
     let backing_device_size = parse_size_spec(
         &backing_device_size_spec,
+        // Fragment size isn't a commonly used term in file systems on linux, in most other cases
+        // than NFS they are equal to block size. However POSIX defines the unit of f_blocks as
+        // f_frsize.
+        // https://man7.org/linux/man-pages/man3/statvfs.3.html
+        // We prioritize following POSIX compatibility than readability on codebase here.
         // libc::c_ulong and libc::fsblkcnt_t can be non-u64 on some platforms for statvfs fields.
         #[allow(clippy::useless_conversion)]
-        u64::from(partition_stat.block_size()),
+        u64::from(partition_stat.fragment_size()),
         // libc::c_ulong and libc::fsblkcnt_t can be non-u64 on some platforms for statvfs fields.
         #[allow(clippy::useless_conversion)]
         u64::from(partition_stat.blocks()),
@@ -190,45 +197,35 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let zram_writeback = if BoolProp::ZramWritebackEnabled.get(true) {
-        match load_zram_writeback_disk_size() {
-            Ok(Some(zram_writeback_disk_size)) => {
-                info!("zram writeback is activated");
-                Some(ZramWriteback::new(total_zram_size, zram_writeback_disk_size))
-            }
-            Ok(None) => {
-                info!("zram writeback is not activated");
-                None
-            }
-            Err(e) => {
-                error!("failed to load zram writeback file size: {e:?}");
-                None
-            }
+    let zram_writeback = match load_zram_writeback_disk_size() {
+        Ok(Some(zram_writeback_disk_size)) => {
+            info!("zram writeback is activated");
+            Some(ZramWriteback::new(total_zram_size, zram_writeback_disk_size))
         }
-    } else {
-        info!("zram writeback is disabled");
-        None
+        Ok(None) => {
+            info!("zram writeback is not activated");
+            None
+        }
+        Err(e) => {
+            error!("failed to load zram writeback file size: {e:?}");
+            None
+        }
     };
 
-    let zram_recompression = if BoolProp::ZramRecompressionEnabled.get(true) {
-        match is_zram_recompression_activated::<SysfsZramApiImpl>() {
-            Ok(is_activated) => {
-                if is_activated {
-                    info!("zram recompression is activated");
-                    Some(ZramRecompression::new())
-                } else {
-                    info!("zram recompression is not activated");
-                    None
-                }
-            }
-            Err(e) => {
-                error!("failed to check zram recompression is activated: {e:?}");
+    let zram_recompression = match is_zram_recompression_activated::<SysfsZramApiImpl>() {
+        Ok(is_activated) => {
+            if is_activated {
+                info!("zram recompression is activated");
+                Some(ZramRecompression::new())
+            } else {
+                info!("zram recompression is not activated");
                 None
             }
         }
-    } else {
-        info!("zram recompression is disabled");
-        None
+        Err(e) => {
+            error!("failed to check zram recompression is activated: {e:?}");
+            None
+        }
     };
 
     let ctx = Arc::new(Mutex::new(ZramContext {
