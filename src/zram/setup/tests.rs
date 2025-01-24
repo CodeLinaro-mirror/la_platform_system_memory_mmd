@@ -62,7 +62,7 @@ struct MockContext<'a> {
     _zram_lock: LockResult<MutexGuard<'a, ()>>,
 }
 
-impl<'a> MockContext<'a> {
+impl MockContext<'_> {
     fn new() -> Self {
         let _zram_lock = ZRAM_API_MTX.lock();
         let _setup_lock = SETUP_API_MTX.lock();
