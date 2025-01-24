@@ -22,16 +22,6 @@ on boot
     chown root system /sys/block/zram0/writeback
     chmod 0220 /sys/block/zram0/writeback
 
-on boot && property:mmd.zram.enabled=true
-    # Allow mmd to run mkswap on zram device
-    chown root mmd /dev/block/zram0
-    chmod 0664 /dev/block/zram0
-    # Allow mmd to update zram configs
-    chown root mmd /sys/block/zram0/disksize
-    chmod 0664 /sys/block/zram0/disksize
-    chown root mmd /sys/block/zram0/comp_algorithm
-    chmod 0664 /sys/block/zram0/comp_algorithm
-
 on property:sys.boot_completed=1
     # Copy AConfig flag value to "mmd.enabled_aconfig" system property because
     # AConfig flag does not support init "on property" trigger.
@@ -43,4 +33,12 @@ on property:sys.boot_completed=1
 on property:mmd.enabled_aconfig=true
     # Enable mmd daemon if the system property copied from AConfig flag by
     # "/system/bin/mmd --set-property" is enabled.
+
+    # Zram setup requires permissions to the /dev/loop-control device and
+    # other zram sysfs files. Doing the setup as root to avoid granting mmd
+    # too many permissions for one time setup.
+    # This will be a no-op if mmd zram setup is disabled via system properties.
+    exec u:r:su:s0 root -- /system/bin/mmd --setup-zram
+
+    # Start mmd service after zram is set up.
     enable mmd
