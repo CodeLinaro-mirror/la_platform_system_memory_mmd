@@ -25,6 +25,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::bail;
+use anyhow::Context;
 use binder::BinderFeatures;
 use log::error;
 use log::info;
@@ -36,8 +37,9 @@ use mmd::size_spec::parse_size_spec;
 use mmd::suspend_history::SuspendHistory;
 use mmd::suspend_history::SuspendMonitor;
 use mmd::time::TimeApiImpl;
-use mmd::zram::recompression::is_zram_recompression_activated;
+use mmd::zram::recompression::get_zram_recompression_status;
 use mmd::zram::recompression::ZramRecompression;
+use mmd::zram::recompression::ZramRecompressionStatus;
 use mmd::zram::setup::activate_zram;
 use mmd::zram::setup::is_zram_swap_activated;
 use mmd::zram::setup::set_up_zram_backing_device;
@@ -71,6 +73,7 @@ const ZRAM_WRITEBACK_FILE_PATH: &str = "/data/per_boot/zram_swap";
 const DEFAULT_WRITEBACK_DEVICE_SIZE: u64 = 1 << 30;
 
 const DEFAULT_ZRAM_RECOMPRESSION_ENABLED: bool = false;
+const DEFAULT_ZRAM_RECOMPRESSION_ALGORITHM: &str = "zstd";
 
 const MAX_ZRAM_PERCENTAGE_ALLOWED: u64 = 500;
 const MAX_WRITEBACK_SIZE_PERCENTAGE_ALLOWED: u64 = 100;
@@ -120,6 +123,29 @@ fn setup_zram_writeback() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn setup_zram_recompression() -> anyhow::Result<()> {
+    match get_zram_recompression_status::<SysfsZramApiImpl>()? {
+        ZramRecompressionStatus::Unsupported => {
+            bail!("zram recompression is not supported by the kernel, skipping zram recompression setup");
+        }
+        ZramRecompressionStatus::Activated => {
+            bail!("zram recompression is already activated, skipping zram recompression setup");
+        }
+        ZramRecompressionStatus::NotConfigured => {
+            // Do nothing, we should proceed to set up recompression algorithm.
+        }
+    };
+
+    let recompression_algorithm =
+        StringProp::ZramRecompressionAlgorithm.get(DEFAULT_ZRAM_RECOMPRESSION_ALGORITHM);
+    let recomp_algo_config = format!("algo={recompression_algorithm}");
+    SysfsZramApiImpl::write_recomp_algorithm(&recomp_algo_config).context(format!(
+        "Failed to set up recompression algorithm with config {recomp_algo_config}"
+    ))?;
+
+    Ok(())
+}
+
 fn setup_zram() -> anyhow::Result<()> {
     let zram_activated = is_zram_swap_activated::<SetupApiImpl>()?;
     if zram_activated {
@@ -130,6 +156,12 @@ fn setup_zram() -> anyhow::Result<()> {
     if BoolProp::ZramWritebackEnabled.get(DEFAULT_ZRAM_WRITEBACK_ENABLED) {
         if let Err(e) = setup_zram_writeback() {
             error!("failed to set up zram writeback: {e:?}, zram device will be set up with no backing device");
+        }
+    }
+
+    if BoolProp::ZramRecompressionEnabled.get(DEFAULT_ZRAM_RECOMPRESSION_ENABLED) {
+        if let Err(e) = setup_zram_recompression() {
+            error!("failed to set up zram recompression: {e:?}, zram device will be set up without recompression feature");
         }
     }
 
@@ -212,9 +244,9 @@ fn main() {
         }
     };
 
-    let zram_recompression = match is_zram_recompression_activated::<SysfsZramApiImpl>() {
-        Ok(is_activated) => {
-            if is_activated {
+    let zram_recompression = match get_zram_recompression_status::<SysfsZramApiImpl>() {
+        Ok(status) => {
+            if status == ZramRecompressionStatus::Activated {
                 info!("zram recompression is activated");
                 Some(ZramRecompression::new())
             } else {
