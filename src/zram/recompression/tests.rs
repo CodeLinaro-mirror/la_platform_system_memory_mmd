@@ -37,7 +37,7 @@ struct MockContext<'a> {
     _zram_lock: LockResult<MutexGuard<'a, ()>>,
 }
 
-impl<'a> MockContext<'a> {
+impl MockContext<'_> {
     fn new() -> Self {
         let _zram_lock = ZRAM_API_MTX.lock();
         let _meminfo_lock = MEMINFO_API_MTX.lock();
@@ -59,37 +59,43 @@ impl<'a> MockContext<'a> {
 }
 
 #[test]
-fn test_is_zram_recompression_activated() {
-    let mock = MockContext::new();
-    mock.read_recomp_algorithm.expect().returning(|| Ok("#1: lzo lzo-rle lz4 [zstd]".to_string()));
-
-    assert!(is_zram_recompression_activated::<MockSysfsZramApi>().unwrap());
-}
-
-#[test]
-fn test_is_zram_recompression_activated_not_activated() {
+fn get_zram_recompression_status_not_configured() {
     let mock = MockContext::new();
     mock.read_recomp_algorithm.expect().returning(|| Ok("".to_string()));
-
-    assert!(!is_zram_recompression_activated::<MockSysfsZramApi>().unwrap());
+    assert_eq!(
+        get_zram_recompression_status::<MockSysfsZramApi>().unwrap(),
+        ZramRecompressionStatus::NotConfigured
+    );
 }
 
 #[test]
-fn test_is_zram_recompression_activated_not_supported() {
+fn get_zram_recompression_status_activated() {
+    let mock = MockContext::new();
+    mock.read_recomp_algorithm.expect().returning(|| Ok("zstd".to_string()));
+    assert_eq!(
+        get_zram_recompression_status::<MockSysfsZramApi>().unwrap(),
+        ZramRecompressionStatus::Activated
+    );
+}
+
+#[test]
+fn get_zram_recompression_status_unsupported() {
     let mock = MockContext::new();
     mock.read_recomp_algorithm
         .expect()
-        .returning(|| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not found")));
-
-    assert!(!is_zram_recompression_activated::<MockSysfsZramApi>().unwrap());
+        .returning(|| Err(std::io::Error::from_raw_os_error(libc::ENOENT)));
+    assert_eq!(
+        get_zram_recompression_status::<MockSysfsZramApi>().unwrap(),
+        ZramRecompressionStatus::Unsupported
+    );
 }
 
 #[test]
-fn test_is_zram_recompression_activated_failure() {
+fn test_get_zram_recompression_status_failure() {
     let mock = MockContext::new();
     mock.read_recomp_algorithm.expect().returning(|| Err(std::io::Error::other("error")));
 
-    assert!(is_zram_recompression_activated::<MockSysfsZramApi>().is_err());
+    assert!(get_zram_recompression_status::<MockSysfsZramApi>().is_err());
 }
 
 #[test]
