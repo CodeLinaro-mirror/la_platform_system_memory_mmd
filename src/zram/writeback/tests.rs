@@ -29,7 +29,6 @@ use crate::zram::ZRAM_API_MTX;
 const DEFAULT_TOTAL_ZRAM_SIZE: u64 = 4 << 30;
 const DEFAULT_ZRAM_WRITEBACK_SIZE: u64 = 1 << 30;
 const DEFAULT_PAGE_SIZE: u64 = 4096;
-const DEFAULT_FREE_DISKSIZE: u64 = 1 << 30;
 
 struct MockContext<'a> {
     read_backing_dev:
@@ -74,19 +73,18 @@ impl MockContext<'_> {
 }
 
 fn default_stats(params: &Params) -> Stats {
-    Stats {
-        orig_data_size: params.max_bytes,
-        free_disksize: DEFAULT_FREE_DISKSIZE,
-        ..Default::default()
-    }
+    Stats { orig_data_size: params.max_bytes, ..Default::default() }
 }
 
 #[test]
-fn test_is_zram_writeback_activated() {
+fn test_get_zram_writeback_status() {
     let mock = MockContext::new();
     mock.read_backing_dev.expect().returning(|| Ok("/dev/dm-1".to_string()));
 
-    assert!(is_zram_writeback_activated::<MockSysfsZramApi>().unwrap());
+    assert_eq!(
+        get_zram_writeback_status::<MockSysfsZramApi>().unwrap(),
+        ZramWritebackStatus::Activated
+    );
 }
 
 #[test]
@@ -94,25 +92,31 @@ fn test_load_zram_writeback_disk_size_writeback_is_not_enabled() {
     let mock = MockContext::new();
     mock.read_backing_dev.expect().returning(|| Ok("none".to_string()));
 
-    assert!(!is_zram_writeback_activated::<MockSysfsZramApi>().unwrap());
+    assert_eq!(
+        get_zram_writeback_status::<MockSysfsZramApi>().unwrap(),
+        ZramWritebackStatus::NotConfigured
+    );
 }
 
 #[test]
-fn test_is_zram_writeback_activated_writeback_is_not_supported() {
+fn test_get_zram_writeback_status_writeback_is_not_supported() {
     let mock = MockContext::new();
     mock.read_backing_dev
         .expect()
         .returning(|| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not found")));
 
-    assert!(!is_zram_writeback_activated::<MockSysfsZramApi>().unwrap());
+    assert_eq!(
+        get_zram_writeback_status::<MockSysfsZramApi>().unwrap(),
+        ZramWritebackStatus::Unsupported
+    );
 }
 
 #[test]
-fn test_is_zram_writeback_activated_failure() {
+fn test_get_zram_writeback_status_failure() {
     let mock = MockContext::new();
     mock.read_backing_dev.expect().returning(|| Err(std::io::Error::other("error")));
 
-    assert!(is_zram_writeback_activated::<MockSysfsZramApi>().is_err());
+    assert!(get_zram_writeback_status::<MockSysfsZramApi>().is_err());
 }
 
 #[test]
@@ -432,11 +436,7 @@ fn mark_and_flush_pages_write_limit_from_orig_data_size() {
         ..Default::default()
     };
     // zram utilization is 25%
-    let stats = Stats {
-        orig_data_size: 500 * DEFAULT_PAGE_SIZE,
-        free_disksize: DEFAULT_FREE_DISKSIZE,
-        ..Default::default()
-    };
+    let stats = Stats { orig_data_size: 500 * DEFAULT_PAGE_SIZE, ..Default::default() };
     let suspend_history = SuspendHistory::new();
     let mut zram_writeback = ZramWriteback::new_with_page_size(
         2000 * DEFAULT_PAGE_SIZE,
@@ -468,11 +468,7 @@ fn mark_and_flush_pages_write_limit_from_orig_data_size_with_big_page_size() {
     let params =
         Params { max_bytes: 600 * page_size, min_bytes: 10 * page_size, ..Default::default() };
     // zram utilization is 25%
-    let stats = Stats {
-        orig_data_size: 500 * page_size,
-        free_disksize: DEFAULT_FREE_DISKSIZE,
-        ..Default::default()
-    };
+    let stats = Stats { orig_data_size: 500 * page_size, ..Default::default() };
     let suspend_history = SuspendHistory::new();
     let mut zram_writeback =
         ZramWriteback::new_with_page_size(2000 * page_size, 1000 * page_size, page_size);
@@ -503,12 +499,8 @@ fn mark_and_flush_pages_write_limit_capped_by_current_writeback_size() {
         ..Default::default()
     };
     // zram utilization is 25%
-    let stats = Stats {
-        orig_data_size: 500 * DEFAULT_PAGE_SIZE,
-        current_writeback_pages: 1000 - 50,
-        free_disksize: DEFAULT_FREE_DISKSIZE,
-        ..Default::default()
-    };
+    let stats =
+        Stats { orig_data_size: 500 * DEFAULT_PAGE_SIZE, current_writeback_pages: 1000 - 50 };
     let suspend_history = SuspendHistory::new();
     let mut zram_writeback = ZramWriteback::new_with_page_size(
         2000 * DEFAULT_PAGE_SIZE,
@@ -542,11 +534,7 @@ fn mark_and_flush_pages_write_limit_capped_by_min_pages() {
         ..Default::default()
     };
     // zram utilization is 1%
-    let stats = Stats {
-        orig_data_size: 20 * DEFAULT_PAGE_SIZE,
-        free_disksize: DEFAULT_FREE_DISKSIZE,
-        ..Default::default()
-    };
+    let stats = Stats { orig_data_size: 20 * DEFAULT_PAGE_SIZE, ..Default::default() };
     let suspend_history = SuspendHistory::new();
     let mut zram_writeback = ZramWriteback::new_with_page_size(
         2000 * DEFAULT_PAGE_SIZE,
@@ -582,12 +570,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit_with_no_log() {
         ..Default::default()
     };
     // zram utilization is 25%
-    let stats = Stats {
-        orig_data_size: 500 * DEFAULT_PAGE_SIZE,
-        current_writeback_pages: 0,
-        free_disksize: DEFAULT_FREE_DISKSIZE,
-        ..Default::default()
-    };
+    let stats = Stats { orig_data_size: 500 * DEFAULT_PAGE_SIZE, current_writeback_pages: 0 };
     let suspend_history = SuspendHistory::new();
     let mut zram_writeback = ZramWriteback::new_with_page_size(
         2000 * DEFAULT_PAGE_SIZE,
@@ -620,12 +603,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit() {
         max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE,
         ..Default::default()
     };
-    let stats = Stats {
-        orig_data_size: 500 * DEFAULT_PAGE_SIZE,
-        current_writeback_pages: 0,
-        free_disksize: DEFAULT_FREE_DISKSIZE,
-        ..Default::default()
-    };
+    let stats = Stats { orig_data_size: 500 * DEFAULT_PAGE_SIZE, current_writeback_pages: 0 };
     let suspend_history = SuspendHistory::new();
     let mut zram_writeback = ZramWriteback::new_with_page_size(
         2000 * DEFAULT_PAGE_SIZE,
@@ -675,12 +653,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit_expired() {
         max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE,
         ..Default::default()
     };
-    let stats = Stats {
-        orig_data_size: 500 * DEFAULT_PAGE_SIZE,
-        current_writeback_pages: 0,
-        free_disksize: DEFAULT_FREE_DISKSIZE,
-        ..Default::default()
-    };
+    let stats = Stats { orig_data_size: 500 * DEFAULT_PAGE_SIZE, current_writeback_pages: 0 };
     let suspend_history = SuspendHistory::new();
     let mut zram_writeback = ZramWriteback::new_with_page_size(
         2000 * DEFAULT_PAGE_SIZE,
@@ -715,127 +688,6 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit_expired() {
             base_point.checked_add(Duration::from_secs(24 * 3600)).unwrap()
         )
         .is_ok());
-}
-
-#[test]
-fn mark_and_flush_pages_write_limit_capped_by_free_disksize() {
-    let mock = MockContext::new();
-    mock.writeback.expect().returning(|_| Ok(()));
-    mock.set_idle.expect().returning(|_| Ok(()));
-    mock.setup_default_meminfo();
-    mock.setup_default_writeback_limit_read();
-    let params = Params {
-        max_bytes: 600 * DEFAULT_PAGE_SIZE,
-        min_bytes: 10 * DEFAULT_PAGE_SIZE,
-        min_free_diskspace_pct: 10,
-        ..Default::default()
-    };
-    let total_disksize = 1000 * DEFAULT_PAGE_SIZE;
-    let stats = Stats {
-        orig_data_size: 500 * DEFAULT_PAGE_SIZE,
-        total_disksize,
-        free_disksize: total_disksize / 10 + 120 * DEFAULT_PAGE_SIZE,
-        ..Default::default()
-    };
-    let suspend_history = SuspendHistory::new();
-    let mut zram_writeback = ZramWriteback::new_with_page_size(
-        2000 * DEFAULT_PAGE_SIZE,
-        1000 * DEFAULT_PAGE_SIZE,
-        DEFAULT_PAGE_SIZE,
-    );
-
-    mock.write_writeback_limit.expect().with(eq("120")).times(1).returning(|_| Ok(()));
-
-    assert!(zram_writeback
-        .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &params,
-            &stats,
-            &suspend_history,
-            TimeApiImpl::get_boot_time()
-        )
-        .is_ok());
-}
-
-#[test]
-fn mark_and_flush_pages_write_limit_skipped_by_free_disksize() {
-    let mock = MockContext::new();
-    mock.writeback.expect().returning(|_| Ok(()));
-    mock.set_idle.expect().returning(|_| Ok(()));
-    mock.setup_default_meminfo();
-    mock.setup_default_writeback_limit_read();
-    let params = Params {
-        max_bytes: 600 * DEFAULT_PAGE_SIZE,
-        min_bytes: 10 * DEFAULT_PAGE_SIZE,
-        min_free_diskspace_pct: 10,
-        ..Default::default()
-    };
-    let total_disksize = 1000 * DEFAULT_PAGE_SIZE;
-    let stats = Stats {
-        orig_data_size: 500 * DEFAULT_PAGE_SIZE,
-        total_disksize,
-        free_disksize: 0,
-        ..Default::default()
-    };
-    let suspend_history = SuspendHistory::new();
-    let mut zram_writeback = ZramWriteback::new_with_page_size(
-        2000 * DEFAULT_PAGE_SIZE,
-        1000 * DEFAULT_PAGE_SIZE,
-        DEFAULT_PAGE_SIZE,
-    );
-
-    mock.write_writeback_limit.expect().times(0);
-
-    assert!(matches!(
-        zram_writeback.mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &params,
-            &stats,
-            &suspend_history,
-            TimeApiImpl::get_boot_time()
-        ),
-        Err(Error::Limit)
-    ));
-}
-
-#[test]
-fn mark_and_flush_pages_write_limit_too_big_min_free_diskspace_pct() {
-    let mock = MockContext::new();
-    mock.writeback.expect().returning(|_| Ok(()));
-    mock.set_idle.expect().returning(|_| Ok(()));
-    mock.setup_default_meminfo();
-    mock.setup_default_writeback_limit_read();
-    let params = Params {
-        max_bytes: 600 * DEFAULT_PAGE_SIZE,
-        min_bytes: 10 * DEFAULT_PAGE_SIZE,
-        // min_free_diskspace_pct should be 0 ~ 100.
-        // mark_and_flush_pages() does not crash even if min_free_diskspace_pct is too big.
-        min_free_diskspace_pct: 120,
-        ..Default::default()
-    };
-    let total_disksize = 1000 * DEFAULT_PAGE_SIZE;
-    let stats = Stats {
-        orig_data_size: 500 * DEFAULT_PAGE_SIZE,
-        total_disksize,
-        free_disksize: total_disksize,
-        ..Default::default()
-    };
-    let suspend_history = SuspendHistory::new();
-    let mut zram_writeback = ZramWriteback::new_with_page_size(
-        2000 * DEFAULT_PAGE_SIZE,
-        1000 * DEFAULT_PAGE_SIZE,
-        DEFAULT_PAGE_SIZE,
-    );
-
-    mock.write_writeback_limit.expect().times(0);
-
-    assert!(matches!(
-        zram_writeback.mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &params,
-            &stats,
-            &suspend_history,
-            TimeApiImpl::get_boot_time()
-        ),
-        Err(Error::Limit)
-    ));
 }
 
 #[test]

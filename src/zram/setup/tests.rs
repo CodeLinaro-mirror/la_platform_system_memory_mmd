@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
 use std::sync::LockResult;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
@@ -25,9 +26,8 @@ use crate::zram::MockSysfsZramApi;
 use crate::zram::ZRAM_API_MTX;
 
 const PROC_SWAP_HEADER: &str = "Filename                                Type            Size            Used            Priority\n";
-const DEFAULT_PAGE_SIZE: u64 = 4096;
-const DEFAULT_PAGE_COUNT: u64 = 998875;
 const DEFAULT_ZRAM_SIZE: u64 = 1000000;
+const DEFAULT_WRITEBACK_DEVICE_SIZE: u64 = 1 << 20;
 
 fn success_command_output() -> std::process::Output {
     std::process::Output {
@@ -54,9 +54,13 @@ pub static SETUP_API_MTX: Mutex<()> = Mutex::new(());
 
 struct MockContext<'a> {
     write_disksize: crate::zram::__mock_MockSysfsZramApi_SysfsZramApi::__write_disksize::Context,
+    write_backing_dev:
+        crate::zram::__mock_MockSysfsZramApi_SysfsZramApi::__write_backing_dev::Context,
     read_swap_areas: crate::zram::setup::__mock_MockSetupApi_SetupApi::__read_swap_areas::Context,
     mkswap: crate::zram::setup::__mock_MockSetupApi_SetupApi::__mkswap::Context,
     swapon: crate::zram::setup::__mock_MockSetupApi_SetupApi::__swapon::Context,
+    attach_loop_device:
+        crate::zram::setup::__mock_MockSetupApi_SetupApi::__attach_loop_device::Context,
     // Lock will be released after mock contexts are dropped.
     _setup_lock: LockResult<MutexGuard<'a, ()>>,
     _zram_lock: LockResult<MutexGuard<'a, ()>>,
@@ -68,9 +72,11 @@ impl MockContext<'_> {
         let _setup_lock = SETUP_API_MTX.lock();
         Self {
             write_disksize: MockSysfsZramApi::write_disksize_context(),
+            write_backing_dev: MockSysfsZramApi::write_backing_dev_context(),
             read_swap_areas: MockSetupApi::read_swap_areas_context(),
             mkswap: MockSetupApi::mkswap_context(),
             swapon: MockSetupApi::swapon_context(),
+            attach_loop_device: MockSetupApi::attach_loop_device_context(),
             _setup_lock,
             _zram_lock,
         }
@@ -92,40 +98,6 @@ fn is_zram_swap_activated_zram_on() {
     mock.read_swap_areas.expect().returning(|| Ok(PROC_SWAP_HEADER.to_owned() + zram_area));
 
     assert!(is_zram_swap_activated::<MockSetupApi>().unwrap());
-}
-
-#[test]
-fn parse_zram_spec_invalid() {
-    assert!(parse_size_spec_with_page_info("", DEFAULT_PAGE_SIZE, DEFAULT_PAGE_COUNT).is_err());
-    assert!(
-        parse_size_spec_with_page_info("not_int%", DEFAULT_PAGE_SIZE, DEFAULT_PAGE_COUNT).is_err()
-    );
-    assert!(
-        parse_size_spec_with_page_info("not_int", DEFAULT_PAGE_SIZE, DEFAULT_PAGE_COUNT).is_err()
-    );
-}
-
-#[test]
-fn parse_zram_spec_percentage_out_of_range() {
-    assert!(parse_size_spec_with_page_info("0%", DEFAULT_PAGE_SIZE, DEFAULT_PAGE_COUNT).is_err());
-    assert!(parse_size_spec_with_page_info("501%", DEFAULT_PAGE_SIZE, DEFAULT_PAGE_COUNT).is_err());
-}
-
-#[test]
-fn parse_zram_spec_percentage() {
-    assert_eq!(parse_size_spec_with_page_info("33%", 4096, 5).unwrap(), 4096);
-    assert_eq!(parse_size_spec_with_page_info("50%", 4096, 5).unwrap(), 8192);
-    assert_eq!(parse_size_spec_with_page_info("100%", 4096, 5).unwrap(), 20480);
-    assert_eq!(parse_size_spec_with_page_info("200%", 4096, 5).unwrap(), 40960);
-    assert_eq!(parse_size_spec_with_page_info("100%", 4096, 3995500).unwrap(), 16365568000);
-}
-
-#[test]
-fn parse_zram_spec_bytes() {
-    assert_eq!(
-        parse_size_spec_with_page_info("1234567", DEFAULT_PAGE_SIZE, DEFAULT_PAGE_COUNT).unwrap(),
-        1234567
-    );
 }
 
 #[test]
@@ -189,4 +161,92 @@ fn activate_failed_swapon() {
         activate_zram::<MockSysfsZramApi, MockSetupApi>(DEFAULT_ZRAM_SIZE),
         Err(ZramActivationError::SwapOn(_))
     ));
+}
+
+#[test]
+fn set_up_zram_backing_device_success() {
+    let mock = MockContext::new();
+    let backing_file_dir = tempfile::tempdir().unwrap();
+    let backing_file_path = backing_file_dir.path().join("zram_swap");
+    let loop_file_path = "/dev/block/loop97";
+    let writeback_device_size = 2 << 20;
+
+    mock.attach_loop_device
+        .expect()
+        .with(eq(backing_file_path.clone()), eq(writeback_device_size))
+        .returning(move |_, _| {
+            Ok(loopdevice::LoopDevice {
+                file: tempfile::tempfile().unwrap(),
+                path: PathBuf::from(loop_file_path),
+            })
+        });
+    mock.write_backing_dev.expect().with(eq(loop_file_path)).returning(|_| Ok(()));
+
+    assert!(set_up_zram_backing_device::<MockSysfsZramApi, MockSetupApi>(
+        &backing_file_path,
+        writeback_device_size
+    )
+    .is_ok());
+    assert_eq!(std::fs::metadata(&backing_file_path).unwrap().len(), writeback_device_size);
+}
+
+#[test]
+fn set_up_zram_backing_device_failed_to_create_backing_file() {
+    let mock = MockContext::new();
+    let backing_file_path = Path::new("/dev/null");
+
+    mock.attach_loop_device.expect().times(0);
+    mock.write_backing_dev.expect().times(0);
+
+    assert!(matches!(
+        set_up_zram_backing_device::<MockSysfsZramApi, MockSetupApi>(
+            backing_file_path,
+            DEFAULT_WRITEBACK_DEVICE_SIZE
+        ),
+        Err(WritebackDeviceSetupError::CreateBackingFile(_))
+    ));
+}
+
+#[test]
+fn set_up_zram_backing_device_failed_to_create_backing_device() {
+    let mock = MockContext::new();
+    let backing_file = tempfile::NamedTempFile::new().unwrap();
+
+    mock.attach_loop_device
+        .expect()
+        .returning(|_, _| Err(anyhow::anyhow!("failed to create loop device")));
+    mock.write_backing_dev.expect().times(0);
+
+    assert!(matches!(
+        set_up_zram_backing_device::<MockSysfsZramApi, MockSetupApi>(
+            backing_file.path(),
+            DEFAULT_WRITEBACK_DEVICE_SIZE
+        ),
+        Err(WritebackDeviceSetupError::CreateBackingDevice(_))
+    ));
+    assert!(!std::fs::exists(backing_file).unwrap());
+}
+
+#[test]
+fn set_up_zram_backing_device_failed_to_set_up_zram_backing_device() {
+    let mock = MockContext::new();
+    let backing_file = tempfile::NamedTempFile::new().unwrap();
+    mock.attach_loop_device.expect().returning(move |_, _| {
+        Ok(loopdevice::LoopDevice {
+            file: tempfile::tempfile().unwrap(),
+            path: PathBuf::from("/dev/block/loop0"),
+        })
+    });
+    mock.write_backing_dev
+        .expect()
+        .returning(|_| Err(std::io::Error::other("failed to set backing device")));
+
+    assert!(matches!(
+        set_up_zram_backing_device::<MockSysfsZramApi, MockSetupApi>(
+            backing_file.path(),
+            DEFAULT_WRITEBACK_DEVICE_SIZE
+        ),
+        Err(WritebackDeviceSetupError::Setup(_))
+    ));
+    assert!(!std::fs::exists(backing_file).unwrap());
 }
