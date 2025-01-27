@@ -15,6 +15,7 @@
 //! This module provides os layer utilities.
 
 use std::io;
+use std::os::fd::AsRawFd;
 
 use nix::unistd::sysconf;
 use nix::unistd::SysconfVar;
@@ -56,4 +57,25 @@ pub fn get_page_count() -> u64 {
     sysconf(SysconfVar::_PHYS_PAGES)
         .expect("PHYS_PAGES should be a valid sysconf variable")
         .expect("PHYS_PAGES variable should be supported") as u64
+}
+
+/// Allocates file with the specified size.
+/// Similar function nix::fcntl::fallocate is available but it was not compiled on android.
+/// TODO: b/388993276 - Replace this with nix::fcntl::fallocate.
+pub fn fallocate<F: AsRawFd>(file: &F, size: u64) -> std::io::Result<()> {
+    let len = if size > libc::off64_t::MAX as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("File size too large: should be less than {}", libc::off64_t::MAX),
+        ));
+    } else {
+        size as libc::off64_t
+    };
+
+    // SAFETY: fd should be valid; fallocate mode and offset are harcoded valid values; len was validated
+    let res = unsafe { libc::fallocate64(file.as_raw_fd(), 0, 0, len) };
+    if res < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
