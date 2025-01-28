@@ -55,6 +55,7 @@ use nix::sys::statvfs::statvfs;
 use properties::SecondsProp;
 use rustutils::system_properties;
 
+use crate::properties::is_zram_enabled;
 use crate::properties::BoolProp;
 use crate::properties::StringProp;
 
@@ -209,7 +210,7 @@ fn main() {
     }
 
     if cmd == "--setup-zram" {
-        if !BoolProp::ZramEnabled.get(false) {
+        if !is_zram_enabled() {
             warn!("mmd zram setup is disabled");
             return;
         }
