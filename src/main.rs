@@ -16,6 +16,7 @@
 //!
 //! * zram
 
+mod atom;
 mod properties;
 mod service;
 
@@ -23,6 +24,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
+use std::time::Instant;
 
 use anyhow::bail;
 use anyhow::Context;
@@ -64,6 +66,7 @@ struct ZramContext {
     zram_writeback: Option<ZramWriteback>,
     zram_recompression: Option<ZramRecompression>,
     suspend_history: SuspendHistory,
+    last_maintenance_at: Instant,
 }
 
 const DEFAULT_ZRAM_WRITEBACK_ENABLED: bool = false;
@@ -315,6 +318,7 @@ fn main() {
         zram_writeback,
         zram_recompression,
         suspend_history: SuspendHistory::new(),
+        last_maintenance_at: Instant::now(),
     }));
 
     let mmd_service = service::MmdService::new(ctx.clone());
