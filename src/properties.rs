@@ -80,7 +80,6 @@ pub enum U64Prop {
     ZramWritebackMinBytes,
     ZramWritebackMaxBytes,
     ZramWritebackMaxBytesPerDay,
-    ZramWritebackMinFreeSpacePercentage,
     ZramRecompressionThresholdBytes,
 }
 
@@ -90,7 +89,6 @@ impl U64Prop {
             Self::ZramWritebackMinBytes => "zram.writeback.min_bytes",
             Self::ZramWritebackMaxBytes => "zram.writeback.max_bytes",
             Self::ZramWritebackMaxBytesPerDay => "zram.writeback.max_bytes_per_day",
-            Self::ZramWritebackMinFreeSpacePercentage => "zram.writeback.min_free_space_pct",
             Self::ZramRecompressionThresholdBytes => "zram.recompression.threshold_bytes",
         }
     }
@@ -145,6 +143,8 @@ impl SecondsProp {
 pub enum StringProp {
     ZramSize,
     ZramCompAlgorithm,
+    ZramWritebackDeviceSize,
+    ZramRecompressionAlgorithm,
 }
 
 impl StringProp {
@@ -152,10 +152,12 @@ impl StringProp {
         match self {
             Self::ZramSize => "zram.size",
             Self::ZramCompAlgorithm => "zram.comp_algorithm",
+            Self::ZramWritebackDeviceSize => "zram.writeback.device_size",
+            Self::ZramRecompressionAlgorithm => "zram.recompression.algorithm",
         }
     }
 
-    pub fn get(&self, default: &str) -> String {
+    pub fn get<T: ToString + ?Sized>(&self, default: &T) -> String {
         read(self.flag_name()).unwrap_or_else(|| default.to_string())
     }
 }
@@ -215,5 +217,13 @@ mod tests {
             SecondsProp::ZramWritebackBackoff.get(Duration::from_secs(12345)),
             Duration::from_secs(12345)
         );
+    }
+
+    #[test]
+    fn string_prop_from_default() {
+        // We can't test system properties directly. Just a unit test for
+        // default value.
+        assert_eq!(StringProp::ZramSize.get("1%"), "1%");
+        assert_eq!(StringProp::ZramSize.get(&1024), "1024");
     }
 }
