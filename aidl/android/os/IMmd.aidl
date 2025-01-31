@@ -22,13 +22,24 @@ package android.os;
  * IMmd is oneway asynchronous API. mmd uses any information passed from outside (e.g.
  * system_server) as hints. Hint producers don't need to wait until mmd consumes the hists.
  */
-oneway interface IMmd {
+interface IMmd {
     /**
      * mmd starts zram maintenance operation (e.g. zram writeback, zram recompression) if
      * applicable.
      *
      * mmd expects this Binder is called on a good timing to execute the maintenance (e.g. while the
      * system is idle).
+     *
+     * This is oneway asynchronous API. mmd uses any information passed from outside (e.g.
+     * system_server) as hints. Hint producers don't need to wait until mmd consumes the hists.
      */
-    void doZramMaintenance();
+    oneway void doZramMaintenanceAsync();
+
+    /**
+     * Whether mmd supports doZramMaintenance() call on the device.
+     *
+     * System, which don't utilize zram, should not call doZramMaintenance() because it is no-op and
+     * useless.
+     */
+    boolean isZramMaintenanceSupported();
 }
