@@ -86,6 +86,11 @@ java_aconfig_library {
     aconfig_declarations: "mmd_flags",
 }
 
+cc_aconfig_library {
+    name: "mmd_flags_c_lib",
+    aconfig_declarations: "mmd_flags",
+}
+
 aidl_interface {
     name: "mmd_aidl_interface",
     unstable: true,
