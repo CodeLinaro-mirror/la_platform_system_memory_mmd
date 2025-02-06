@@ -32,12 +32,30 @@ fn generate_property_name(flag_name: &str) -> String {
     format!("mmd.{flag_name}")
 }
 
+/// Returns whether mmd manages zram or not.
+///
+/// If this is false, zram is managed by other system (e.g. swapon_all) or zram
+/// is disabled on the device.
+///
+/// Mmd checks mmd.zram.enabled without the overlay of DeviceConfig because we
+/// don't plan any experiments toggling zram enabled/disabled. Taking
+/// DeviceConfig into account rather makes the logic to switch zram management
+/// system complex.
+pub fn is_zram_enabled() -> bool {
+    match mmdproperties::mmdproperties::mmd_zram_enabled() {
+        Ok(v) => v.unwrap_or(false),
+        Err(e) => {
+            error!("failed to load mmd.zram.enabled: {e:?}");
+            false
+        }
+    }
+}
+
 /// bool system properties for mmd.
 ///
 /// clippy::enum_variant_names is allowed because we may add more properties.
 #[allow(clippy::enum_variant_names)]
 pub enum BoolProp {
-    ZramEnabled,
     ZramWritebackEnabled,
     ZramWritebackHugeIdleEnabled,
     ZramWritebackIdleEnabled,
@@ -51,7 +69,6 @@ pub enum BoolProp {
 impl BoolProp {
     fn flag_name(&self) -> &'static str {
         match self {
-            Self::ZramEnabled => "zram.enabled",
             Self::ZramWritebackEnabled => "zram.writeback.enabled",
             Self::ZramWritebackHugeIdleEnabled => "zram.writeback.huge_idle.enabled",
             Self::ZramWritebackIdleEnabled => "zram.writeback.idle.enabled",
@@ -80,8 +97,8 @@ pub enum U64Prop {
     ZramWritebackMinBytes,
     ZramWritebackMaxBytes,
     ZramWritebackMaxBytesPerDay,
-    ZramWritebackMinFreeSpacePercentage,
-    ZramRecompressionThresholdMib,
+    ZramRecompressionThresholdBytes,
+    ZramWritebackMinFreeSpaceMib,
 }
 
 impl U64Prop {
@@ -90,8 +107,8 @@ impl U64Prop {
             Self::ZramWritebackMinBytes => "zram.writeback.min_bytes",
             Self::ZramWritebackMaxBytes => "zram.writeback.max_bytes",
             Self::ZramWritebackMaxBytesPerDay => "zram.writeback.max_bytes_per_day",
-            Self::ZramWritebackMinFreeSpacePercentage => "zram.writeback.min_free_space_pct",
-            Self::ZramRecompressionThresholdMib => "zram.recompression.threshold_mib",
+            Self::ZramRecompressionThresholdBytes => "zram.recompression.threshold_bytes",
+            Self::ZramWritebackMinFreeSpaceMib => "zram.writeback.min_free_space_mib",
         }
     }
 
@@ -145,6 +162,8 @@ impl SecondsProp {
 pub enum StringProp {
     ZramSize,
     ZramCompAlgorithm,
+    ZramWritebackDeviceSize,
+    ZramRecompressionAlgorithm,
 }
 
 impl StringProp {
@@ -152,10 +171,12 @@ impl StringProp {
         match self {
             Self::ZramSize => "zram.size",
             Self::ZramCompAlgorithm => "zram.comp_algorithm",
+            Self::ZramWritebackDeviceSize => "zram.writeback.device_size",
+            Self::ZramRecompressionAlgorithm => "zram.recompression.algorithm",
         }
     }
 
-    pub fn get(&self, default: &str) -> String {
+    pub fn get<T: ToString + ?Sized>(&self, default: &T) -> String {
         read(self.flag_name()).unwrap_or_else(|| default.to_string())
     }
 }
@@ -215,5 +236,13 @@ mod tests {
             SecondsProp::ZramWritebackBackoff.get(Duration::from_secs(12345)),
             Duration::from_secs(12345)
         );
+    }
+
+    #[test]
+    fn string_prop_from_default() {
+        // We can't test system properties directly. Just a unit test for
+        // default value.
+        assert_eq!(StringProp::ZramSize.get("1%"), "1%");
+        assert_eq!(StringProp::ZramSize.get(&1024), "1024");
     }
 }

@@ -37,7 +37,7 @@ struct MockContext<'a> {
     _zram_lock: LockResult<MutexGuard<'a, ()>>,
 }
 
-impl<'a> MockContext<'a> {
+impl MockContext<'_> {
     fn new() -> Self {
         let _zram_lock = ZRAM_API_MTX.lock();
         let _meminfo_lock = MEMINFO_API_MTX.lock();
@@ -59,37 +59,43 @@ impl<'a> MockContext<'a> {
 }
 
 #[test]
-fn test_is_zram_recompression_activated() {
-    let mock = MockContext::new();
-    mock.read_recomp_algorithm.expect().returning(|| Ok("#1: lzo lzo-rle lz4 [zstd]".to_string()));
-
-    assert!(is_zram_recompression_activated::<MockSysfsZramApi>().unwrap());
-}
-
-#[test]
-fn test_is_zram_recompression_activated_not_activated() {
+fn get_zram_recompression_status_not_configured() {
     let mock = MockContext::new();
     mock.read_recomp_algorithm.expect().returning(|| Ok("".to_string()));
-
-    assert!(!is_zram_recompression_activated::<MockSysfsZramApi>().unwrap());
+    assert_eq!(
+        get_zram_recompression_status::<MockSysfsZramApi>().unwrap(),
+        ZramRecompressionStatus::NotConfigured
+    );
 }
 
 #[test]
-fn test_is_zram_recompression_activated_not_supported() {
+fn get_zram_recompression_status_activated() {
+    let mock = MockContext::new();
+    mock.read_recomp_algorithm.expect().returning(|| Ok("zstd".to_string()));
+    assert_eq!(
+        get_zram_recompression_status::<MockSysfsZramApi>().unwrap(),
+        ZramRecompressionStatus::Activated
+    );
+}
+
+#[test]
+fn get_zram_recompression_status_unsupported() {
     let mock = MockContext::new();
     mock.read_recomp_algorithm
         .expect()
-        .returning(|| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not found")));
-
-    assert!(!is_zram_recompression_activated::<MockSysfsZramApi>().unwrap());
+        .returning(|| Err(std::io::Error::from_raw_os_error(libc::ENOENT)));
+    assert_eq!(
+        get_zram_recompression_status::<MockSysfsZramApi>().unwrap(),
+        ZramRecompressionStatus::Unsupported
+    );
 }
 
 #[test]
-fn test_is_zram_recompression_activated_failure() {
+fn test_get_zram_recompression_status_failure() {
     let mock = MockContext::new();
     mock.read_recomp_algorithm.expect().returning(|| Err(std::io::Error::other("error")));
 
-    assert!(is_zram_recompression_activated::<MockSysfsZramApi>().is_err());
+    assert!(get_zram_recompression_status::<MockSysfsZramApi>().is_err());
 }
 
 #[test]
@@ -97,7 +103,7 @@ fn mark_and_recompress() {
     let mock = MockContext::new();
     let mut seq = Sequence::new();
     mock.setup_default_meminfo();
-    let params = Params { max_mib: 0, ..Default::default() };
+    let params = Params { threshold_bytes: 0, ..Default::default() };
     let suspend_history = SuspendHistory::new();
     let mut zram_recompression = ZramRecompression::new();
 
@@ -136,7 +142,7 @@ fn mark_and_recompress_with_threshold() {
     let mock = MockContext::new();
     mock.set_idle.expect().returning(|_| Ok(()));
     mock.setup_default_meminfo();
-    let params = Params { max_mib: 12345, ..Default::default() };
+    let params = Params { threshold_bytes: 12345, ..Default::default() };
     let suspend_history = SuspendHistory::new();
     let mut zram_recompression = ZramRecompression::new();
 
@@ -163,8 +169,11 @@ fn mark_and_recompress_before_backoff() {
     mock.recompress.expect().returning(|_| Ok(()));
     mock.set_idle.expect().returning(|_| Ok(()));
     mock.setup_default_meminfo();
-    let params =
-        Params { backoff_duration: Duration::from_secs(100), max_mib: 0, ..Default::default() };
+    let params = Params {
+        backoff_duration: Duration::from_secs(100),
+        threshold_bytes: 0,
+        ..Default::default()
+    };
     let suspend_history = SuspendHistory::new();
     let base_time = TimeApiImpl::get_boot_time();
     let mut zram_recompression = ZramRecompression::new();
@@ -195,8 +204,11 @@ fn mark_and_recompress_after_backoff() {
     mock.recompress.expect().returning(|_| Ok(()));
     mock.set_idle.expect().returning(|_| Ok(()));
     mock.setup_default_meminfo();
-    let params =
-        Params { backoff_duration: Duration::from_secs(100), max_mib: 0, ..Default::default() };
+    let params = Params {
+        backoff_duration: Duration::from_secs(100),
+        threshold_bytes: 0,
+        ..Default::default()
+    };
     let suspend_history = SuspendHistory::new();
     let base_time = TimeApiImpl::get_boot_time();
     let mut zram_recompression = ZramRecompression::new();
@@ -232,7 +244,7 @@ fn mark_and_recompress_idle_time() {
     let params = Params {
         min_idle: Duration::from_secs(3600),
         max_idle: Duration::from_secs(4000),
-        max_mib: 0,
+        threshold_bytes: 0,
         ..Default::default()
     };
     let suspend_history = SuspendHistory::new();
@@ -259,7 +271,7 @@ fn mark_and_recompress_idle_time_adjusted_by_suspend_duration() {
     let params = Params {
         min_idle: Duration::from_secs(3600),
         max_idle: Duration::from_secs(4000),
-        max_mib: 0,
+        threshold_bytes: 0,
         ..Default::default()
     };
     let mut suspend_history = SuspendHistory::new();
@@ -285,7 +297,7 @@ fn mark_and_recompress_calculate_idle_failure() {
     let params = Params {
         min_idle: Duration::from_secs(4000),
         max_idle: Duration::from_secs(3600),
-        max_mib: 0,
+        threshold_bytes: 0,
         ..Default::default()
     };
     let suspend_history = SuspendHistory::new();
@@ -305,7 +317,7 @@ fn mark_and_recompress_calculate_idle_failure() {
 fn mark_and_recompress_mark_idle_failure() {
     let mock = MockContext::new();
     mock.setup_default_meminfo();
-    let params = Params { max_mib: 0, ..Default::default() };
+    let params = Params { threshold_bytes: 0, ..Default::default() };
     let suspend_history = SuspendHistory::new();
     let mut zram_recompression = ZramRecompression::new();
 
@@ -326,7 +338,7 @@ fn mark_and_recompress_skip_huge_idle() {
     let mock = MockContext::new();
     mock.set_idle.expect().returning(|_| Ok(()));
     mock.setup_default_meminfo();
-    let params = Params { huge_idle: false, max_mib: 0, ..Default::default() };
+    let params = Params { huge_idle: false, threshold_bytes: 0, ..Default::default() };
     let suspend_history = SuspendHistory::new();
     let mut zram_recompression = ZramRecompression::new();
 
@@ -348,7 +360,7 @@ fn mark_and_recompress_skip_idle() {
     let mock = MockContext::new();
     mock.set_idle.expect().returning(|_| Ok(()));
     mock.setup_default_meminfo();
-    let params = Params { idle: false, max_mib: 0, ..Default::default() };
+    let params = Params { idle: false, threshold_bytes: 0, ..Default::default() };
     let suspend_history = SuspendHistory::new();
     let mut zram_recompression = ZramRecompression::new();
 
@@ -370,7 +382,7 @@ fn mark_and_recompress_skip_huge() {
     let mock = MockContext::new();
     mock.set_idle.expect().returning(|_| Ok(()));
     mock.setup_default_meminfo();
-    let params = Params { huge: false, max_mib: 0, ..Default::default() };
+    let params = Params { huge: false, threshold_bytes: 0, ..Default::default() };
     let suspend_history = SuspendHistory::new();
     let mut zram_recompression = ZramRecompression::new();
 
