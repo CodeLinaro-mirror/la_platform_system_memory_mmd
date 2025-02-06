@@ -98,6 +98,7 @@ pub enum U64Prop {
     ZramWritebackMaxBytes,
     ZramWritebackMaxBytesPerDay,
     ZramRecompressionThresholdBytes,
+    ZramWritebackMinFreeSpaceMib,
 }
 
 impl U64Prop {
@@ -107,6 +108,7 @@ impl U64Prop {
             Self::ZramWritebackMaxBytes => "zram.writeback.max_bytes",
             Self::ZramWritebackMaxBytesPerDay => "zram.writeback.max_bytes_per_day",
             Self::ZramRecompressionThresholdBytes => "zram.recompression.threshold_bytes",
+            Self::ZramWritebackMinFreeSpaceMib => "zram.writeback.min_free_space_mib",
         }
     }
 
