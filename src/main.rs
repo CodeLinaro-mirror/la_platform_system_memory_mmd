@@ -53,6 +53,7 @@ use mmd::zram::SysfsZramApiImpl;
 use mmd_aidl_interface::aidl::android::os::IMmd::BnMmd;
 use nix::sys::statvfs::statvfs;
 use properties::SecondsProp;
+use properties::U64Prop;
 use rustutils::system_properties;
 
 use crate::properties::is_zram_enabled;
@@ -73,11 +74,52 @@ const ZRAM_WRITEBACK_FILE_PATH: &str = "/data/per_boot/zram_swap";
 // Default writeback device size of 1G.
 const DEFAULT_WRITEBACK_DEVICE_SIZE: u64 = 1 << 30;
 
+// Default minimum freespace for writeback file setup is 1.5G.
+const DEFAULT_WRITEBACK_MIN_FREE_SPACE_MIB: u64 = 1536;
+
+// The default minimum size a zram writeback device may be.
+// This prevents a writeback device of 1MiB from being created, for example.
+const DEFAULT_WRITEBACK_MIN_VOLUME_SIZE: u64 = 128 << 20; // 128 MiB.
+
 const DEFAULT_ZRAM_RECOMPRESSION_ENABLED: bool = false;
 const DEFAULT_ZRAM_RECOMPRESSION_ALGORITHM: &str = "zstd";
 
 const MAX_ZRAM_PERCENTAGE_ALLOWED: u64 = 500;
 const MAX_WRITEBACK_SIZE_PERCENTAGE_ALLOWED: u64 = 100;
+
+// MiB in bytes.
+const MIB: u64 = 1 << 20;
+
+fn adjust_writeback_device_size(
+    requested_device_size: u64,
+    min_free_space: u64,
+    free_space: u64,
+    block_size: u64,
+) -> u64 {
+    if free_space <= min_free_space {
+        info!("there is not enough free space to meet the minimum space requirement of {min_free_space} bytes to set up zram writeback device");
+        return 0;
+    }
+
+    let mut adjusted_device_size = if requested_device_size + min_free_space > free_space {
+        let adjusted_device_size = free_space - min_free_space;
+        info!("adjusting zram writeback device size from {requested_device_size} to {adjusted_device_size} bytes to meet the minimum space requirement of {min_free_space} bytes");
+        adjusted_device_size
+    } else {
+        requested_device_size
+    };
+
+    if adjusted_device_size < DEFAULT_WRITEBACK_MIN_VOLUME_SIZE {
+        info!("adjusting zram writeback device size to 0, since the device size of {adjusted_device_size} is less than the minimum device size of {DEFAULT_WRITEBACK_MIN_VOLUME_SIZE} bytes");
+        return 0;
+    }
+
+    if adjusted_device_size % block_size != 0 {
+        adjusted_device_size = adjusted_device_size - adjusted_device_size % block_size;
+        info!("adjusting zram writeback device size to {adjusted_device_size} for block size alignment");
+    }
+    adjusted_device_size
+}
 
 fn setup_zram_writeback() -> anyhow::Result<()> {
     match get_zram_writeback_status::<SysfsZramApiImpl>()? {
@@ -92,25 +134,33 @@ fn setup_zram_writeback() -> anyhow::Result<()> {
         }
     };
 
-    // TODO(b/375432644): consider free space for disabling/adjusting writeback device size.
     let backing_device_size_spec =
         StringProp::ZramWritebackDeviceSize.get(&DEFAULT_WRITEBACK_DEVICE_SIZE);
     let partition_stat = statvfs("/data")?;
-    let backing_device_size = parse_size_spec(
+    // Fragment size isn't a commonly used term in file systems on linux, in most other cases
+    // than NFS they are equal to block size. However POSIX defines the unit of f_blocks as
+    // f_frsize.
+    // https://man7.org/linux/man-pages/man3/statvfs.3.html
+    // We prioritize following POSIX compatibility than readability on codebase here.
+    // libc::c_ulong and libc::fsblkcnt_t can be non-u64 on some platforms for statvfs fields.
+    #[allow(clippy::useless_conversion)]
+    let partition_block_size = u64::from(partition_stat.fragment_size());
+    let requested_device_size = parse_size_spec(
         &backing_device_size_spec,
-        // Fragment size isn't a commonly used term in file systems on linux, in most other cases
-        // than NFS they are equal to block size. However POSIX defines the unit of f_blocks as
-        // f_frsize.
-        // https://man7.org/linux/man-pages/man3/statvfs.3.html
-        // We prioritize following POSIX compatibility than readability on codebase here.
-        // libc::c_ulong and libc::fsblkcnt_t can be non-u64 on some platforms for statvfs fields.
-        #[allow(clippy::useless_conversion)]
-        u64::from(partition_stat.fragment_size()),
+        partition_block_size,
         // libc::c_ulong and libc::fsblkcnt_t can be non-u64 on some platforms for statvfs fields.
         #[allow(clippy::useless_conversion)]
         u64::from(partition_stat.blocks()),
         MAX_WRITEBACK_SIZE_PERCENTAGE_ALLOWED,
     )?;
+    // libc::c_ulong and libc::fsblkcnt_t can be non-u64 on some platforms for statvfs fields.
+    #[allow(clippy::useless_conversion)]
+    let backing_device_size = adjust_writeback_device_size(
+        requested_device_size,
+        U64Prop::ZramWritebackMinFreeSpaceMib.get(DEFAULT_WRITEBACK_MIN_FREE_SPACE_MIB) * MIB,
+        partition_block_size * u64::from(partition_stat.blocks_free()),
+        partition_block_size,
+    );
     if backing_device_size == 0 {
         warn!("zram writeback is enabled but backing device size is 0, skipping zram writeback device setup");
         return Ok(());
@@ -310,5 +360,91 @@ pub fn load_zram_writeback_disk_size() -> std::io::Result<Option<u64>> {
         Ok(Some(std::fs::metadata(ZRAM_WRITEBACK_FILE_PATH)?.len()))
     } else {
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // GiB in bytes.
+    const GIB: u64 = 1 << 30;
+    const DEFAULT_BLOCK_SIZE: u64 = 4096;
+
+    #[test]
+    fn adjust_writeback_device_size_enough_disk_space() {
+        let size = adjust_writeback_device_size(
+            /* requested_device_size */ GIB,
+            /* min_free_space */ GIB,
+            /* free_space */ 3 * GIB,
+            DEFAULT_BLOCK_SIZE,
+        );
+        assert_eq!(size, GIB);
+    }
+
+    #[test]
+    fn adjust_writeback_device_size_enough_disk_space_but_size_too_small() {
+        let size = adjust_writeback_device_size(
+            /* requested_device_size */ 127 * MIB,
+            /* min_free_space */ GIB,
+            /* free_space */ 3 * GIB,
+            DEFAULT_BLOCK_SIZE,
+        );
+        assert_eq!(size, 0);
+    }
+
+    #[test]
+    fn adjust_writeback_device_size_enough_disk_space_meeting_min_size_requirement() {
+        let size = adjust_writeback_device_size(
+            /* requested_device_size */ 128 * MIB,
+            /* min_free_space */ GIB,
+            /* free_space */ 3 * GIB,
+            DEFAULT_BLOCK_SIZE,
+        );
+        assert_eq!(size, 128 * MIB);
+    }
+
+    #[test]
+    fn adjust_writeback_device_size_disk_space_too_low() {
+        let size = adjust_writeback_device_size(
+            /* requested_device_size */ GIB,
+            /* min_free_space */ 2 * GIB,
+            /* free_space */ GIB,
+            DEFAULT_BLOCK_SIZE,
+        );
+        assert_eq!(size, 0);
+    }
+
+    #[test]
+    fn adjust_writeback_device_size_needs_adjusted() {
+        let size = adjust_writeback_device_size(
+            /* requested_device_size */ 2 * GIB,
+            /* min_free_space */ GIB,
+            /* free_space */ 2 * GIB,
+            DEFAULT_BLOCK_SIZE,
+        );
+        assert_eq!(size, GIB);
+    }
+
+    #[test]
+    fn adjust_writeback_device_size_too_small_after_adjusted() {
+        let size = adjust_writeback_device_size(
+            /* requested_device_size */ 2 * GIB,
+            /* min_free_space */ GIB,
+            /* free_space */ GIB + MIB,
+            DEFAULT_BLOCK_SIZE,
+        );
+        assert_eq!(size, 0);
+    }
+
+    #[test]
+    fn adjust_writeback_device_size_block_size_alignment() {
+        let size = adjust_writeback_device_size(
+            /* requested_device_size */ GIB + 1,
+            /* min_free_space */ GIB,
+            /* free_space */ 3 * GIB,
+            DEFAULT_BLOCK_SIZE,
+        );
+        assert_eq!(size, GIB);
     }
 }
