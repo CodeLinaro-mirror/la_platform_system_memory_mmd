@@ -19,30 +19,39 @@
 mod properties;
 mod service;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use anyhow::bail;
+use anyhow::Context;
 use binder::BinderFeatures;
 use log::error;
 use log::info;
 use log::warn;
 use log::LevelFilter;
+use mmd::os::get_page_count;
+use mmd::os::get_page_size;
+use mmd::size_spec::parse_size_spec;
 use mmd::suspend_history::SuspendHistory;
 use mmd::suspend_history::SuspendMonitor;
 use mmd::time::TimeApiImpl;
-use mmd::zram::recompression::is_zram_recompression_activated;
+use mmd::zram::recompression::get_zram_recompression_status;
 use mmd::zram::recompression::ZramRecompression;
+use mmd::zram::recompression::ZramRecompressionStatus;
 use mmd::zram::setup::activate_zram;
 use mmd::zram::setup::is_zram_swap_activated;
-use mmd::zram::setup::parse_zram_size_spec;
+use mmd::zram::setup::set_up_zram_backing_device;
 use mmd::zram::setup::SetupApiImpl;
 use mmd::zram::stats::load_total_zram_size;
-use mmd::zram::writeback::is_zram_writeback_activated;
+use mmd::zram::writeback::get_zram_writeback_status;
 use mmd::zram::writeback::ZramWriteback;
+use mmd::zram::writeback::ZramWritebackStatus;
 use mmd::zram::SysfsZramApi;
 use mmd::zram::SysfsZramApiImpl;
 use mmd_aidl_interface::aidl::android::os::IMmd::BnMmd;
+use nix::sys::statvfs::statvfs;
 use properties::SecondsProp;
 use rustutils::system_properties;
 
@@ -55,8 +64,87 @@ struct ZramContext {
     suspend_history: SuspendHistory,
 }
 
+const DEFAULT_ZRAM_WRITEBACK_ENABLED: bool = false;
+
 // In Android zram writeback file is always "/data/per_boot/zram_swap".
 const ZRAM_WRITEBACK_FILE_PATH: &str = "/data/per_boot/zram_swap";
+
+// Default writeback device size of 1G.
+const DEFAULT_WRITEBACK_DEVICE_SIZE: u64 = 1 << 30;
+
+const DEFAULT_ZRAM_RECOMPRESSION_ENABLED: bool = false;
+const DEFAULT_ZRAM_RECOMPRESSION_ALGORITHM: &str = "zstd";
+
+const MAX_ZRAM_PERCENTAGE_ALLOWED: u64 = 500;
+const MAX_WRITEBACK_SIZE_PERCENTAGE_ALLOWED: u64 = 100;
+
+fn setup_zram_writeback() -> anyhow::Result<()> {
+    match get_zram_writeback_status::<SysfsZramApiImpl>()? {
+        ZramWritebackStatus::Unsupported => {
+            bail!("zram writeback is not supported by the kernel, skipping zram writeback device setup");
+        }
+        ZramWritebackStatus::Activated => {
+            bail!("zram writeback is already activated, skipping zram writeback device setup");
+        }
+        ZramWritebackStatus::NotConfigured => {
+            // Do nothing, we should proceed to set up the writeback device.
+        }
+    };
+
+    // TODO(b/375432644): consider free space for disabling/adjusting writeback device size.
+    let backing_device_size_spec =
+        StringProp::ZramWritebackDeviceSize.get(&DEFAULT_WRITEBACK_DEVICE_SIZE);
+    let partition_stat = statvfs("/data")?;
+    let backing_device_size = parse_size_spec(
+        &backing_device_size_spec,
+        // Fragment size isn't a commonly used term in file systems on linux, in most other cases
+        // than NFS they are equal to block size. However POSIX defines the unit of f_blocks as
+        // f_frsize.
+        // https://man7.org/linux/man-pages/man3/statvfs.3.html
+        // We prioritize following POSIX compatibility than readability on codebase here.
+        // libc::c_ulong and libc::fsblkcnt_t can be non-u64 on some platforms for statvfs fields.
+        #[allow(clippy::useless_conversion)]
+        u64::from(partition_stat.fragment_size()),
+        // libc::c_ulong and libc::fsblkcnt_t can be non-u64 on some platforms for statvfs fields.
+        #[allow(clippy::useless_conversion)]
+        u64::from(partition_stat.blocks()),
+        MAX_WRITEBACK_SIZE_PERCENTAGE_ALLOWED,
+    )?;
+    if backing_device_size == 0 {
+        warn!("zram writeback is enabled but backing device size is 0, skipping zram writeback device setup");
+        return Ok(());
+    }
+
+    info!("setting up zram writeback device with size {}", backing_device_size);
+    set_up_zram_backing_device::<SysfsZramApiImpl, SetupApiImpl>(
+        Path::new(ZRAM_WRITEBACK_FILE_PATH),
+        backing_device_size,
+    )?;
+    Ok(())
+}
+
+fn setup_zram_recompression() -> anyhow::Result<()> {
+    match get_zram_recompression_status::<SysfsZramApiImpl>()? {
+        ZramRecompressionStatus::Unsupported => {
+            bail!("zram recompression is not supported by the kernel, skipping zram recompression setup");
+        }
+        ZramRecompressionStatus::Activated => {
+            bail!("zram recompression is already activated, skipping zram recompression setup");
+        }
+        ZramRecompressionStatus::NotConfigured => {
+            // Do nothing, we should proceed to set up recompression algorithm.
+        }
+    };
+
+    let recompression_algorithm =
+        StringProp::ZramRecompressionAlgorithm.get(DEFAULT_ZRAM_RECOMPRESSION_ALGORITHM);
+    let recomp_algo_config = format!("algo={recompression_algorithm}");
+    SysfsZramApiImpl::write_recomp_algorithm(&recomp_algo_config).context(format!(
+        "Failed to set up recompression algorithm with config {recomp_algo_config}"
+    ))?;
+
+    Ok(())
+}
 
 fn setup_zram() -> anyhow::Result<()> {
     let zram_activated = is_zram_swap_activated::<SetupApiImpl>()?;
@@ -65,8 +153,25 @@ fn setup_zram() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if BoolProp::ZramWritebackEnabled.get(DEFAULT_ZRAM_WRITEBACK_ENABLED) {
+        if let Err(e) = setup_zram_writeback() {
+            error!("failed to set up zram writeback: {e:?}, zram device will be set up with no backing device");
+        }
+    }
+
+    if BoolProp::ZramRecompressionEnabled.get(DEFAULT_ZRAM_RECOMPRESSION_ENABLED) {
+        if let Err(e) = setup_zram_recompression() {
+            error!("failed to set up zram recompression: {e:?}, zram device will be set up without recompression feature");
+        }
+    }
+
     let zram_size_spec = StringProp::ZramSize.get("50%");
-    let zram_size = parse_zram_size_spec(&zram_size_spec)?;
+    let zram_size = parse_size_spec(
+        &zram_size_spec,
+        get_page_size(),
+        get_page_count(),
+        MAX_ZRAM_PERCENTAGE_ALLOWED,
+    )?;
     let comp_algorithm = StringProp::ZramCompAlgorithm.get("");
     if !comp_algorithm.is_empty() {
         if let Err(e) = SysfsZramApiImpl::write_comp_algorithm(&comp_algorithm) {
@@ -80,12 +185,13 @@ fn setup_zram() -> anyhow::Result<()> {
 }
 
 fn main() {
+    let cmd = std::env::args().nth(1).unwrap_or_default();
     // "mmd --set-property" command copies the AConfig flag to "mmd.enabled_aconfig" system
     // property as either "true" or "false".
     // This is the workaround for init language which does not support AConfig integration.
     // TODO: b/380365026 - Remove "--set-property" command when init language supports AConfig
     // integration.
-    if std::env::args().nth(1).map(|s| &s == "--set-property").unwrap_or(false) {
+    if cmd == "--set-property" {
         let value = if mmd_flags::mmd_enabled() { "true" } else { "false" };
         system_properties::write("mmd.enabled_aconfig", value).expect("set system property");
         return;
@@ -102,8 +208,18 @@ fn main() {
         return;
     }
 
-    if BoolProp::ZramEnabled.get(false) {
+    if cmd == "--setup-zram" {
+        if !BoolProp::ZramEnabled.get(false) {
+            warn!("mmd zram setup is disabled");
+            return;
+        }
         setup_zram().expect("zram setup");
+        return;
+    } else if !cmd.is_empty() {
+        error!(
+            "unexpected command {cmd}. mmd only supports either --set-property or --setup-zram."
+        );
+        return;
     }
 
     let total_zram_size = match load_total_zram_size::<SysfsZramApiImpl>() {
@@ -113,45 +229,35 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let zram_writeback = if BoolProp::ZramWritebackEnabled.get(true) {
-        match load_zram_writeback_disk_size() {
-            Ok(Some(zram_writeback_disk_size)) => {
-                info!("zram writeback is activated");
-                Some(ZramWriteback::new(total_zram_size, zram_writeback_disk_size))
-            }
-            Ok(None) => {
-                info!("zram writeback is not activated");
-                None
-            }
-            Err(e) => {
-                error!("failed to load zram writeback file size: {e:?}");
-                None
-            }
+    let zram_writeback = match load_zram_writeback_disk_size() {
+        Ok(Some(zram_writeback_disk_size)) => {
+            info!("zram writeback is activated");
+            Some(ZramWriteback::new(total_zram_size, zram_writeback_disk_size))
         }
-    } else {
-        info!("zram writeback is disabled");
-        None
+        Ok(None) => {
+            info!("zram writeback is not activated");
+            None
+        }
+        Err(e) => {
+            error!("failed to load zram writeback file size: {e:?}");
+            None
+        }
     };
 
-    let zram_recompression = if BoolProp::ZramRecompressionEnabled.get(true) {
-        match is_zram_recompression_activated::<SysfsZramApiImpl>() {
-            Ok(is_activated) => {
-                if is_activated {
-                    info!("zram recompression is activated");
-                    Some(ZramRecompression::new())
-                } else {
-                    info!("zram recompression is not activated");
-                    None
-                }
-            }
-            Err(e) => {
-                error!("failed to check zram recompression is activated: {e:?}");
+    let zram_recompression = match get_zram_recompression_status::<SysfsZramApiImpl>() {
+        Ok(status) => {
+            if status == ZramRecompressionStatus::Activated {
+                info!("zram recompression is activated");
+                Some(ZramRecompression::new())
+            } else {
+                info!("zram recompression is not activated");
                 None
             }
         }
-    } else {
-        info!("zram recompression is disabled");
-        None
+        Err(e) => {
+            error!("failed to check zram recompression is activated: {e:?}");
+            None
+        }
     };
 
     let ctx = Arc::new(Mutex::new(ZramContext {
@@ -199,7 +305,7 @@ fn main() {
 ///
 /// If zram writeback is not enabled, this returns `Ok(None)`.
 pub fn load_zram_writeback_disk_size() -> std::io::Result<Option<u64>> {
-    if is_zram_writeback_activated::<SysfsZramApiImpl>()? {
+    if get_zram_writeback_status::<SysfsZramApiImpl>()? == ZramWritebackStatus::Activated {
         Ok(Some(std::fs::metadata(ZRAM_WRITEBACK_FILE_PATH)?.len()))
     } else {
         Ok(None)
