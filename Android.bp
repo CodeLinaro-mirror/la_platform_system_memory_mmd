@@ -15,6 +15,7 @@ rust_defaults {
         "liblog_rust",
         "libmmd",
         "libmmd_flags_rust",
+        "libmmdproperties_rust",
         "libmockall",
         "libnix",
         "librustutils",
@@ -86,6 +87,11 @@ java_aconfig_library {
     aconfig_declarations: "mmd_flags",
 }
 
+cc_aconfig_library {
+    name: "mmd_flags_c_lib",
+    aconfig_declarations: "mmd_flags",
+}
+
 aidl_interface {
     name: "mmd_aidl_interface",
     unstable: true,
@@ -104,4 +110,12 @@ filegroup {
         "aidl/android/os/IMmd.aidl",
     ],
     path: "aidl",
+}
+
+sysprop_library {
+    name: "MmdProperties",
+    srcs: ["MmdProperties.sysprop"],
+    property_owner: "Platform",
+    vendor_available: true,
+    api_packages: ["android.sysprop"],
 }
