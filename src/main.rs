@@ -57,7 +57,10 @@ use nix::sys::statvfs::statvfs;
 use properties::SecondsProp;
 use properties::U64Prop;
 use rustutils::system_properties;
+use statspull_rust::set_pull_atom_callback;
 
+use crate::atom::report_zram_bd_stat;
+use crate::atom::report_zram_mm_stat;
 use crate::properties::is_zram_enabled;
 use crate::properties::BoolProp;
 use crate::properties::StringProp;
@@ -348,6 +351,21 @@ fn main() {
             );
         }
     });
+
+    // mmd sends reports of zram stats if zram is activated on the device regardless of who (mmd or
+    // others) manages zram.
+    if is_zram_swap_activated::<SetupApiImpl>().unwrap_or(false) {
+        set_pull_atom_callback(
+            statslog_rust_header::Atoms::ZramMmStatMmd,
+            None,
+            report_zram_mm_stat,
+        );
+        set_pull_atom_callback(
+            statslog_rust_header::Atoms::ZramBdStatMmd,
+            None,
+            report_zram_bd_stat,
+        );
+    }
 
     info!("mmd started");
 

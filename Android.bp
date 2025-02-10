@@ -20,6 +20,8 @@ rust_defaults {
         "libnix",
         "librustutils",
         "libstatslog_rust",
+        "libstatslog_rust_header",
+        "libstatspull_rust",
         "mmd_aidl_interface-rust",
     ],
 }
