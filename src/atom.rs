@@ -14,11 +14,23 @@
 
 //! This module provides utilities to report Atoms for mmd managed resources.
 
+use mmd::os::get_page_size;
 use mmd::zram::recompression::Error as ZramRecompressionError;
 use mmd::zram::writeback::Error as ZramWritebackError;
+use mmd::zram::writeback::WritebackDetails;
 use statslog_rust::zram_maintenance_executed::RecompressionResult;
 use statslog_rust::zram_maintenance_executed::WritebackResult;
 use statslog_rust::zram_maintenance_executed::ZramMaintenanceExecuted;
+
+const KB: u64 = 1024;
+
+/// Converts u64 number to i64
+///
+/// If the value is more than i64::MAX, i64::MAX is returned.
+fn u64_to_i64(v: u64) -> i64 {
+    // The try_into() conversion fails only if the value is more than i64::MAX.
+    v.try_into().unwrap_or(i64::MAX)
+}
 
 /// Create the default ZramMaintenanceExecuted
 pub fn create_default_maintenance_atom() -> ZramMaintenanceExecuted {
@@ -41,7 +53,7 @@ pub fn create_default_maintenance_atom() -> ZramMaintenanceExecuted {
 /// Update [ZramMaintenanceExecuted] based on the result of zram writeback.
 pub fn update_writeback_metrics(
     atom: &mut ZramMaintenanceExecuted,
-    result: &Result<(), ZramWritebackError>,
+    result: &Result<WritebackDetails, ZramWritebackError>,
 ) {
     atom.writeback_result = match result {
         Ok(_) => WritebackResult::WritebackSuccess,
@@ -56,7 +68,25 @@ pub fn update_writeback_metrics(
         }
     };
 
-    // TODO: b/392783537 - Support other zram writeback metrics.
+    if let Ok(details) = result {
+        let kb_per_page = get_page_size() / KB;
+        atom.writeback_huge_idle_pages = u64_to_i64(details.huge_idle.written_pages);
+        atom.writeback_idle_pages = u64_to_i64(details.idle.written_pages);
+        atom.writeback_huge_pages = u64_to_i64(details.huge.written_pages);
+        atom.writeback_limit_kb = u64_to_i64(details.limit_pages.saturating_mul(kb_per_page));
+        atom.writeback_daily_limit_kb =
+            u64_to_i64(details.daily_limit_pages.saturating_mul(kb_per_page));
+        atom.writeback_actual_limit_kb =
+            u64_to_i64(details.actual_limit_pages.saturating_mul(kb_per_page));
+        atom.writeback_total_kb = u64_to_i64(
+            (details
+                .huge_idle
+                .written_pages
+                .saturating_add(details.idle.written_pages)
+                .saturating_add(details.huge.written_pages))
+            .saturating_mul(kb_per_page),
+        );
+    }
 }
 
 /// Update [ZramMaintenanceExecuted] based on the result of zram recompression.
@@ -77,13 +107,53 @@ pub fn update_recompress_metrics(
 
 #[cfg(test)]
 mod tests {
+    use mmd::zram::writeback::WritebackModeDetails;
+
     use super::*;
 
     #[test]
     fn test_update_writeback_metrics_success() {
         let mut atom = create_default_maintenance_atom();
-        update_writeback_metrics(&mut atom, &Ok(()));
+
+        update_writeback_metrics(
+            &mut atom,
+            &Ok(WritebackDetails {
+                huge_idle: WritebackModeDetails { written_pages: 1 },
+                idle: WritebackModeDetails { written_pages: 12345 },
+                huge: WritebackModeDetails { written_pages: u64::MAX },
+                limit_pages: 1,
+                daily_limit_pages: 6789,
+                actual_limit_pages: u64::MAX,
+            }),
+        );
+
         assert!(matches!(atom.writeback_result, WritebackResult::WritebackSuccess));
+        assert_eq!(atom.writeback_huge_idle_pages, 1);
+        assert_eq!(atom.writeback_idle_pages, 12345);
+        assert_eq!(atom.writeback_huge_pages, i64::MAX);
+        let kb_per_page = get_page_size() as i64 / 1024;
+        assert_eq!(atom.writeback_limit_kb, kb_per_page);
+        assert_eq!(atom.writeback_daily_limit_kb, 6789 * kb_per_page);
+        assert_eq!(atom.writeback_actual_limit_kb, i64::MAX);
+        assert_eq!(atom.writeback_total_kb, i64::MAX);
+    }
+
+    #[test]
+    fn test_update_writeback_metrics_writeback_total_kb() {
+        let mut atom = create_default_maintenance_atom();
+
+        update_writeback_metrics(
+            &mut atom,
+            &Ok(WritebackDetails {
+                huge_idle: WritebackModeDetails { written_pages: 10 },
+                idle: WritebackModeDetails { written_pages: 200 },
+                huge: WritebackModeDetails { written_pages: 3000 },
+                ..Default::default()
+            }),
+        );
+
+        let kb_per_page = get_page_size() as i64 / 1024;
+        assert_eq!(atom.writeback_total_kb, 3210 * kb_per_page);
     }
 
     #[test]
