@@ -19,6 +19,7 @@ rust_defaults {
         "libmockall",
         "libnix",
         "librustutils",
+        "libstatslog_rust",
         "mmd_aidl_interface-rust",
     ],
 }
