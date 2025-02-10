@@ -14,13 +14,21 @@
 
 //! This module provides utilities to report Atoms for mmd managed resources.
 
+use log::error;
 use mmd::os::get_page_size;
 use mmd::zram::recompression::Error as ZramRecompressionError;
+use mmd::zram::stats::ZramBdStat;
+use mmd::zram::stats::ZramMmStat;
 use mmd::zram::writeback::Error as ZramWritebackError;
 use mmd::zram::writeback::WritebackDetails;
+use mmd::zram::SysfsZramApi;
+use mmd::zram::SysfsZramApiImpl;
+use statslog_rust::zram_bd_stat_mmd::ZramBdStatMmd;
 use statslog_rust::zram_maintenance_executed::RecompressionResult;
 use statslog_rust::zram_maintenance_executed::WritebackResult;
 use statslog_rust::zram_maintenance_executed::ZramMaintenanceExecuted;
+use statslog_rust::zram_mm_stat_mmd::ZramMmStatMmd;
+use statspull_rust::StatsPullResult;
 
 const KB: u64 = 1024;
 
@@ -105,9 +113,61 @@ pub fn update_recompress_metrics(
     };
 }
 
+/// Reports ZramMmStatMmd atom.
+pub fn report_zram_mm_stat() -> StatsPullResult {
+    match generate_zram_mm_stat_atom::<SysfsZramApiImpl>() {
+        Ok(atom) => vec![Box::new(atom)],
+        Err(e) => {
+            error!("failed to load mm stat atom: {:?}", e);
+            vec![]
+        }
+    }
+}
+
+fn generate_zram_mm_stat_atom<Z: SysfsZramApi>() -> Result<ZramMmStatMmd, mmd::zram::stats::Error> {
+    let stat = ZramMmStat::load::<Z>()?;
+    let kb_per_page = get_page_size() / KB;
+    Ok(ZramMmStatMmd {
+        orig_data_kb: u64_to_i64(stat.orig_data_size / KB),
+        compr_data_kb: u64_to_i64(stat.compr_data_size / KB),
+        mem_used_total_kb: u64_to_i64(stat.mem_used_total / KB),
+        mem_limit_kb: (stat.mem_limit / (KB as u32)).into(),
+        mem_used_max_kb: stat.mem_used_max / (KB as i64),
+        same_pages_kb: u64_to_i64(stat.same_pages.saturating_mul(kb_per_page)),
+        pages_compacted_kb: (stat.pages_compacted as i64).saturating_mul(kb_per_page as i64),
+        huge_pages_kb: u64_to_i64(stat.huge_pages.unwrap_or(0).saturating_mul(kb_per_page)),
+        huge_pages_since_kb: u64_to_i64(
+            stat.huge_pages_since.unwrap_or(0).saturating_mul(kb_per_page),
+        ),
+    })
+}
+
+/// Reports ZramBdStatMmd atom.
+pub fn report_zram_bd_stat() -> StatsPullResult {
+    match generate_zram_bd_stat_atom::<SysfsZramApiImpl>() {
+        Ok(atom) => vec![Box::new(atom)],
+        Err(e) => {
+            error!("failed to load bd stat atom: {:?}", e);
+            vec![]
+        }
+    }
+}
+
+fn generate_zram_bd_stat_atom<Z: SysfsZramApi>() -> Result<ZramBdStatMmd, mmd::zram::stats::Error> {
+    let stat = ZramBdStat::load::<Z>()?;
+    let kb_per_page = get_page_size() / KB;
+    Ok(ZramBdStatMmd {
+        bd_count_kb: u64_to_i64(stat.bd_count_pages.saturating_mul(kb_per_page)),
+        bd_reads_kb: u64_to_i64(stat.bd_reads_pages.saturating_mul(kb_per_page)),
+        bd_writes_kb: u64_to_i64(stat.bd_writes_pages.saturating_mul(kb_per_page)),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use mmd::zram::writeback::WritebackModeDetails;
+    use mmd::zram::MockSysfsZramApi;
+    use mmd::zram::ZRAM_API_MTX;
 
     use super::*;
 
@@ -175,5 +235,62 @@ mod tests {
         let mut atom = create_default_maintenance_atom();
         update_recompress_metrics(&mut atom, &Err(ZramRecompressionError::BackoffTime));
         assert!(matches!(atom.recompression_result, RecompressionResult::RecompressionBackoffTime));
+    }
+
+    #[test]
+    fn test_generate_zram_mm_stat_atom() {
+        let _m = ZRAM_API_MTX.lock();
+        let mock = MockSysfsZramApi::read_mm_stat_context();
+        mock.expect().returning(move || {
+            Ok(format!("123456 {} 1023 1024 1235 1 {} 12345 {}", u64::MAX, u32::MAX, u64::MAX))
+        });
+
+        let result = generate_zram_mm_stat_atom::<MockSysfsZramApi>();
+
+        assert!(result.is_ok());
+        let kb_per_page = get_page_size() as i64 / 1024;
+        let atom = result.unwrap();
+        assert_eq!(atom.orig_data_kb, 120);
+        assert_eq!(atom.compr_data_kb, (u64::MAX / KB) as i64);
+        assert_eq!(atom.mem_used_total_kb, 0);
+        assert_eq!(atom.mem_limit_kb, 1);
+        assert_eq!(atom.mem_used_max_kb, 1);
+        assert_eq!(atom.same_pages_kb, kb_per_page);
+        assert_eq!(atom.pages_compacted_kb, u32::MAX as i64 * kb_per_page);
+        assert_eq!(atom.huge_pages_kb, 12345 * kb_per_page);
+        assert_eq!(atom.huge_pages_since_kb, i64::MAX);
+    }
+
+    #[test]
+    fn test_generate_zram_mm_stat_atom_without_huge_pages() {
+        let _m = ZRAM_API_MTX.lock();
+        let mock = MockSysfsZramApi::read_mm_stat_context();
+        mock.expect().returning(|| Ok("12345 2 3 4 5 6 7".to_string()));
+
+        let result = generate_zram_mm_stat_atom::<MockSysfsZramApi>();
+
+        assert!(result.is_ok());
+        let kb_per_page = get_page_size() as i64 / 1024;
+        let atom = result.unwrap();
+        assert_eq!(atom.orig_data_kb, 12);
+        assert_eq!(atom.pages_compacted_kb, 7 * kb_per_page);
+        assert_eq!(atom.huge_pages_kb, 0);
+        assert_eq!(atom.huge_pages_since_kb, 0);
+    }
+
+    #[test]
+    fn test_generate_zram_bd_stat_atom() {
+        let _m = ZRAM_API_MTX.lock();
+        let mock = MockSysfsZramApi::read_bd_stat_context();
+        mock.expect().returning(move || Ok(format!("1 12345 {}", u64::MAX)));
+
+        let result = generate_zram_bd_stat_atom::<MockSysfsZramApi>();
+
+        assert!(result.is_ok());
+        let kb_per_page = get_page_size() as i64 / 1024;
+        let atom = result.unwrap();
+        assert_eq!(atom.bd_count_kb, kb_per_page);
+        assert_eq!(atom.bd_reads_kb, 12345 * kb_per_page);
+        assert_eq!(atom.bd_writes_kb, i64::MAX);
     }
 }
