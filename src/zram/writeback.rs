@@ -143,6 +143,35 @@ pub struct Stats {
     pub current_writeback_pages: u64,
 }
 
+/// The detailed results of a zram writeback attempt.
+#[derive(Debug, Default)]
+pub struct WritebackDetails {
+    /// WritebackModeDetails for huge idle pages.
+    pub huge_idle: WritebackModeDetails,
+    /// WritebackModeDetails for idle pages.
+    pub idle: WritebackModeDetails,
+    /// WritebackModeDetails for huge pages.
+    pub huge: WritebackModeDetails,
+    /// Calculated writeback limit pages.
+    pub limit_pages: u64,
+    /// Writeback daily limit pages. This is calculated from the total written
+    /// back page per day.
+    pub daily_limit_pages: u64,
+    /// The content of /sys/block/zram0/writeback_limit just before starting
+    /// zram writeback. This is usually equals to the smaller of limit_pages and
+    /// daily_limit_pages unless kernel tweaks the updated writeback_limit
+    /// value.
+    pub actual_limit_pages: u64,
+}
+
+/// The detailed results of a zram writeback attempt per zram page type (i.e.
+/// huge_idle, idle, huge pages).
+#[derive(Debug, Default)]
+pub struct WritebackModeDetails {
+    /// Number of pages written back.
+    pub written_pages: u64,
+}
+
 enum Mode {
     HugeIdle,
     Idle,
@@ -195,7 +224,7 @@ impl ZramWriteback {
         stats: &Stats,
         suspend_history: &SuspendHistory,
         now: BootTime,
-    ) -> Result<()> {
+    ) -> Result<WritebackDetails> {
         if let Some(last_at) = self.last_writeback_at {
             if now.saturating_duration_since(last_at) < params.backoff_duration {
                 return Err(Error::BackoffTime);
@@ -206,12 +235,15 @@ impl ZramWriteback {
         let daily_limit_pages =
             self.history.calculate_daily_limit(params.max_bytes_per_day / self.page_size, now);
         let limit_pages = self.calculate_writeback_limit(params, stats);
+        let mut details = WritebackDetails { limit_pages, daily_limit_pages, ..Default::default() };
+
         let limit_pages = std::cmp::min(limit_pages, daily_limit_pages);
         if limit_pages == 0 {
             return Err(Error::Limit);
         }
         Z::write_writeback_limit(&limit_pages.to_string()).map_err(Error::WritebackLimit)?;
         let mut writeback_limit = load_current_writeback_limit::<Z>()?;
+        details.actual_limit_pages = writeback_limit;
 
         if params.huge_idle && writeback_limit > 0 {
             writeback_limit = self.writeback::<Z, M>(
@@ -219,18 +251,32 @@ impl ZramWriteback {
                 params,
                 Mode::HugeIdle,
                 suspend_history,
+                &mut details.huge_idle,
                 now,
             )?;
         }
         if params.idle && writeback_limit > 0 {
-            writeback_limit =
-                self.writeback::<Z, M>(writeback_limit, params, Mode::Idle, suspend_history, now)?;
+            writeback_limit = self.writeback::<Z, M>(
+                writeback_limit,
+                params,
+                Mode::Idle,
+                suspend_history,
+                &mut details.idle,
+                now,
+            )?;
         }
         if params.huge && writeback_limit > 0 {
-            self.writeback::<Z, M>(writeback_limit, params, Mode::Huge, suspend_history, now)?;
+            self.writeback::<Z, M>(
+                writeback_limit,
+                params,
+                Mode::Huge,
+                suspend_history,
+                &mut details.huge,
+                now,
+            )?;
         }
 
-        Ok(())
+        Ok(details)
     }
 
     fn calculate_writeback_limit(&self, params: &Params, stats: &Stats) -> u64 {
@@ -267,6 +313,7 @@ impl ZramWriteback {
         params: &Params,
         mode: Mode,
         suspend_history: &SuspendHistory,
+        details: &mut WritebackModeDetails,
         now: BootTime,
     ) -> Result<u64> {
         match mode {
@@ -298,7 +345,9 @@ impl ZramWriteback {
         // If reading writeback_limit fails, we assume that all writeback_limit was consumed
         // conservatively.
         let current_writeback_limit = load_current_writeback_limit::<Z>().unwrap_or(0);
-        self.history.record(writeback_limit.saturating_sub(current_writeback_limit), now);
+        let pages_written = writeback_limit.saturating_sub(current_writeback_limit);
+        self.history.record(pages_written, now);
+        details.written_pages = pages_written;
 
         Ok(current_writeback_limit)
     }

@@ -49,7 +49,7 @@ const ZRAM_RECOMPRESS_PATH: &str = "/sys/block/zram0/recompress";
 /// * fn write_<file_name>(contents: &str) -> io::Result<()>
 ///
 /// We don't have naming conventions for files which is writable only.
-#[cfg_attr(test, mockall::automock)]
+#[mockall::automock]
 pub trait SysfsZramApi {
     /// Read "/sys/block/zram0/disksize".
     fn read_disksize() -> io::Result<String>;
@@ -151,5 +151,4 @@ impl SysfsZramApi for SysfsZramApiImpl {
 /// mockall for static functions requires synchronization.
 ///
 /// https://docs.rs/mockall/latest/mockall/#static-methods
-#[cfg(test)]
 pub static ZRAM_API_MTX: std::sync::Mutex<()> = std::sync::Mutex::new(());
