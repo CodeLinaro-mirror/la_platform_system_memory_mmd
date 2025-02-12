@@ -28,3 +28,14 @@ prop {
     scope: Internal
     access: Readonly
 }
+
+# The actual zram backing device size that was set up by mmd.
+# This value might be different from the requested size due to mmd adjustments
+# based on current available disk space.
+prop {
+    api_name: "actual_zram_backing_device_size"
+    type: ULong
+    prop_name: "mmd.status.zram.writeback.device_size"
+    scope: Internal
+    access: ReadWrite
+}
