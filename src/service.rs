@@ -15,19 +15,27 @@
 use std::ops::DerefMut;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::time::Instant;
 
 use anyhow::Context;
 use binder::Interface;
 use binder::Result as BinderResult;
 use log::error;
 use mmd::os::MeminfoApiImpl;
+use mmd::suspend_history::SuspendHistory;
 use mmd::time::TimeApi;
 use mmd::time::TimeApiImpl;
 use mmd::zram::recompression::Error as ZramRecompressionError;
+use mmd::zram::recompression::ZramRecompression;
 use mmd::zram::writeback::Error as ZramWritebackError;
+use mmd::zram::writeback::ZramWriteback;
 use mmd::zram::SysfsZramApiImpl;
 use mmd_aidl_interface::aidl::android::os::IMmd::IMmd;
+use statslog_rust::zram_maintenance_executed::ZramMaintenanceExecuted;
 
+use crate::atom::create_default_maintenance_atom;
+use crate::atom::update_recompress_metrics;
+use crate::atom::update_writeback_metrics;
 use crate::properties::BoolProp;
 use crate::properties::SecondsProp;
 use crate::properties::U64Prop;
@@ -49,47 +57,32 @@ impl Interface for MmdService {}
 
 impl IMmd for MmdService {
     fn doZramMaintenanceAsync(&self) -> BinderResult<()> {
+        let mut atom = create_default_maintenance_atom();
         let mut ctx = self.ctx.lock().expect("mmd aborts on panics");
+
+        let now = Instant::now();
+        atom.interval_from_previous_seconds =
+            now.duration_since(ctx.last_maintenance_at).as_secs().try_into().unwrap_or(i64::MAX);
+        ctx.last_maintenance_at = now;
+
         let ZramContext { zram_writeback, zram_recompression, suspend_history, .. } =
             ctx.deref_mut();
 
         // Execute recompression before writeback.
         if BoolProp::ZramRecompressionEnabled.get(DEFAULT_ZRAM_RECOMPRESSION_ENABLED) {
             if let Some(zram_recompression) = zram_recompression.as_mut() {
-                let params = load_zram_recompression_params();
-                match zram_recompression.mark_and_recompress::<SysfsZramApiImpl, MeminfoApiImpl>(
-                    &params,
-                    suspend_history,
-                    TimeApiImpl::get_boot_time(),
-                ) {
-                    Ok(_) | Err(ZramRecompressionError::BackoffTime) => {}
-                    Err(e) => error!("failed to zram recompress: {e:?}"),
-                }
+                handle_zram_recompression(zram_recompression, suspend_history, &mut atom);
             }
         }
 
         if BoolProp::ZramWritebackEnabled.get(DEFAULT_ZRAM_WRITEBACK_ENABLED) {
             if let Some(zram_writeback) = zram_writeback.as_mut() {
-                let params = load_zram_writeback_params();
-                let stats = match load_zram_writeback_stats() {
-                    Ok(v) => v,
-                    Err(e) => {
-                        error!("failed to load zram writeback stats: {e:?}");
-                        return Ok(());
-                    }
-                };
-                match zram_writeback.mark_and_flush_pages::<SysfsZramApiImpl, MeminfoApiImpl>(
-                    &params,
-                    &stats,
-                    suspend_history,
-                    TimeApiImpl::get_boot_time(),
-                ) {
-                    Ok(_)
-                    | Err(ZramWritebackError::BackoffTime)
-                    | Err(ZramWritebackError::Limit) => {}
-                    Err(e) => error!("failed to zram writeback: {e:?}"),
-                }
+                handle_zram_writeback(zram_writeback, suspend_history, &mut atom);
             }
+        }
+
+        if let Err(e) = atom.stats_write() {
+            error!("failed to submit ZramMaintenanceExecuted atom: {e:?}");
         }
 
         Ok(())
@@ -98,6 +91,62 @@ impl IMmd for MmdService {
     fn isZramMaintenanceSupported(&self) -> BinderResult<bool> {
         let ctx = self.ctx.lock().expect("mmd aborts on panics");
         Ok(ctx.zram_writeback.is_some() || ctx.zram_recompression.is_some())
+    }
+}
+
+fn handle_zram_recompression(
+    zram_recompression: &mut ZramRecompression,
+    suspend_history: &SuspendHistory,
+    atom: &mut ZramMaintenanceExecuted,
+) {
+    let params = load_zram_recompression_params();
+
+    let start = Instant::now();
+    let result = zram_recompression.mark_and_recompress::<SysfsZramApiImpl, MeminfoApiImpl>(
+        &params,
+        suspend_history,
+        TimeApiImpl::get_boot_time(),
+    );
+    atom.recompress_latency_millis = start.elapsed().as_millis().try_into().unwrap_or(i64::MAX);
+
+    update_recompress_metrics(atom, &result);
+
+    match result {
+        Ok(_) | Err(ZramRecompressionError::BackoffTime) => {}
+        Err(e) => error!("failed to zram recompress: {e:?}"),
+    }
+}
+
+fn handle_zram_writeback(
+    zram_writeback: &mut ZramWriteback,
+    suspend_history: &SuspendHistory,
+    atom: &mut ZramMaintenanceExecuted,
+) {
+    let params = load_zram_writeback_params();
+    let stats = match load_zram_writeback_stats() {
+        Ok(v) => v,
+        Err(e) => {
+            error!("failed to load zram writeback stats: {e:?}");
+            atom.writeback_result =
+                statslog_rust::zram_maintenance_executed::WritebackResult::WritebackLoadStatsFail;
+            return;
+        }
+    };
+
+    let start = Instant::now();
+    let result = zram_writeback.mark_and_flush_pages::<SysfsZramApiImpl, MeminfoApiImpl>(
+        &params,
+        &stats,
+        suspend_history,
+        TimeApiImpl::get_boot_time(),
+    );
+    atom.writeback_latency_millis = start.elapsed().as_millis().try_into().unwrap_or(i64::MAX);
+
+    update_writeback_metrics(atom, &result);
+
+    match result {
+        Ok(_) | Err(ZramWritebackError::BackoffTime) | Err(ZramWritebackError::Limit) => {}
+        Err(e) => error!("failed to zram writeback: {e:?}"),
     }
 }
 
@@ -152,6 +201,7 @@ mod tests {
             zram_writeback: None,
             zram_recompression: None,
             suspend_history: SuspendHistory::new(),
+            last_maintenance_at: Instant::now(),
         })))
         .isZramMaintenanceSupported()
         .unwrap());
@@ -159,6 +209,7 @@ mod tests {
             zram_writeback: Some(ZramWriteback::new(1024 * 1024, 1024 * 1024)),
             zram_recompression: None,
             suspend_history: SuspendHistory::new(),
+            last_maintenance_at: Instant::now(),
         })))
         .isZramMaintenanceSupported()
         .unwrap());
@@ -166,6 +217,7 @@ mod tests {
             zram_writeback: None,
             zram_recompression: Some(ZramRecompression::new()),
             suspend_history: SuspendHistory::new(),
+            last_maintenance_at: Instant::now(),
         })))
         .isZramMaintenanceSupported()
         .unwrap());
@@ -173,6 +225,7 @@ mod tests {
             zram_writeback: Some(ZramWriteback::new(1024 * 1024, 1024 * 1024)),
             zram_recompression: Some(ZramRecompression::new()),
             suspend_history: SuspendHistory::new(),
+            last_maintenance_at: Instant::now(),
         })))
         .isZramMaintenanceSupported()
         .unwrap());
