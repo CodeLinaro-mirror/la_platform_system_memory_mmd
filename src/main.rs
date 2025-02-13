@@ -172,6 +172,9 @@ fn setup_zram_writeback() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    mmdproperties::mmdproperties::set_actual_zram_backing_device_size(backing_device_size)
+        .context("failed to update actual zram writeback device size")?;
+
     info!("setting up zram writeback device with size {}", backing_device_size);
     set_up_zram_backing_device::<SysfsZramApiImpl, SetupApiImpl>(
         Path::new(ZRAM_WRITEBACK_FILE_PATH),
@@ -379,7 +382,7 @@ fn main() {
 /// If zram writeback is not enabled, this returns `Ok(None)`.
 pub fn load_zram_writeback_disk_size() -> std::io::Result<Option<u64>> {
     if get_zram_writeback_status::<SysfsZramApiImpl>()? == ZramWritebackStatus::Activated {
-        Ok(Some(std::fs::metadata(ZRAM_WRITEBACK_FILE_PATH)?.len()))
+        Ok(mmdproperties::mmdproperties::actual_zram_backing_device_size().unwrap_or(None))
     } else {
         Ok(None)
     }
