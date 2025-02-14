@@ -15,6 +15,7 @@ rust_defaults {
         "liblog_rust",
         "libmmd",
         "libmmd_flags_rust",
+        "libmmdproperties_rust",
         "libmockall",
         "libnix",
         "librustutils",
@@ -109,4 +110,12 @@ filegroup {
         "aidl/android/os/IMmd.aidl",
     ],
     path: "aidl",
+}
+
+sysprop_library {
+    name: "MmdProperties",
+    srcs: ["MmdProperties.sysprop"],
+    property_owner: "Platform",
+    vendor_available: true,
+    api_packages: ["android.sysprop"],
 }
