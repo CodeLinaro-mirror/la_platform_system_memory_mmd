@@ -16,6 +16,7 @@
 //!
 //! * zram
 
+mod atom;
 mod properties;
 mod service;
 
@@ -23,6 +24,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
+use std::time::Instant;
 
 use anyhow::bail;
 use anyhow::Context;
@@ -55,7 +57,10 @@ use nix::sys::statvfs::statvfs;
 use properties::SecondsProp;
 use properties::U64Prop;
 use rustutils::system_properties;
+use statspull_rust::set_pull_atom_callback;
 
+use crate::atom::report_zram_bd_stat;
+use crate::atom::report_zram_mm_stat;
 use crate::properties::is_zram_enabled;
 use crate::properties::BoolProp;
 use crate::properties::StringProp;
@@ -64,6 +69,7 @@ struct ZramContext {
     zram_writeback: Option<ZramWriteback>,
     zram_recompression: Option<ZramRecompression>,
     suspend_history: SuspendHistory,
+    last_maintenance_at: Instant,
 }
 
 const DEFAULT_ZRAM_WRITEBACK_ENABLED: bool = false;
@@ -165,6 +171,9 @@ fn setup_zram_writeback() -> anyhow::Result<()> {
         warn!("zram writeback is enabled but backing device size is 0, skipping zram writeback device setup");
         return Ok(());
     }
+
+    mmdproperties::mmdproperties::set_actual_zram_backing_device_size(backing_device_size)
+        .context("failed to update actual zram writeback device size")?;
 
     info!("setting up zram writeback device with size {}", backing_device_size);
     set_up_zram_backing_device::<SysfsZramApiImpl, SetupApiImpl>(
@@ -315,6 +324,7 @@ fn main() {
         zram_writeback,
         zram_recompression,
         suspend_history: SuspendHistory::new(),
+        last_maintenance_at: Instant::now(),
     }));
 
     let mmd_service = service::MmdService::new(ctx.clone());
@@ -345,6 +355,21 @@ fn main() {
         }
     });
 
+    // mmd sends reports of zram stats if zram is activated on the device regardless of who (mmd or
+    // others) manages zram.
+    if is_zram_swap_activated::<SetupApiImpl>().unwrap_or(false) {
+        set_pull_atom_callback(
+            statslog_rust_header::Atoms::ZramMmStatMmd,
+            None,
+            report_zram_mm_stat,
+        );
+        set_pull_atom_callback(
+            statslog_rust_header::Atoms::ZramBdStatMmd,
+            None,
+            report_zram_bd_stat,
+        );
+    }
+
     info!("mmd started");
 
     binder::ProcessState::join_thread_pool();
@@ -357,7 +382,7 @@ fn main() {
 /// If zram writeback is not enabled, this returns `Ok(None)`.
 pub fn load_zram_writeback_disk_size() -> std::io::Result<Option<u64>> {
     if get_zram_writeback_status::<SysfsZramApiImpl>()? == ZramWritebackStatus::Activated {
-        Ok(Some(std::fs::metadata(ZRAM_WRITEBACK_FILE_PATH)?.len()))
+        Ok(mmdproperties::mmdproperties::actual_zram_backing_device_size().unwrap_or(None))
     } else {
         Ok(None)
     }
