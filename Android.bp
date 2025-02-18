@@ -22,6 +22,7 @@ rust_defaults {
         "libstatslog_rust",
         "libstatslog_rust_header",
         "libstatspull_rust",
+        "libthiserror",
         "mmd_aidl_interface-rust",
     ],
 }
