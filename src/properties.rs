@@ -32,12 +32,30 @@ fn generate_property_name(flag_name: &str) -> String {
     format!("mmd.{flag_name}")
 }
 
+/// Returns whether mmd manages zram or not.
+///
+/// If this is false, zram is managed by other system (e.g. swapon_all) or zram
+/// is disabled on the device.
+///
+/// Mmd checks mmd.zram.enabled without the overlay of DeviceConfig because we
+/// don't plan any experiments toggling zram enabled/disabled. Taking
+/// DeviceConfig into account rather makes the logic to switch zram management
+/// system complex.
+pub fn is_zram_enabled() -> bool {
+    match mmdproperties::mmdproperties::mmd_zram_enabled() {
+        Ok(v) => v.unwrap_or(false),
+        Err(e) => {
+            error!("failed to load mmd.zram.enabled: {e:?}");
+            false
+        }
+    }
+}
+
 /// bool system properties for mmd.
 ///
 /// clippy::enum_variant_names is allowed because we may add more properties.
 #[allow(clippy::enum_variant_names)]
 pub enum BoolProp {
-    ZramEnabled,
     ZramWritebackEnabled,
     ZramWritebackHugeIdleEnabled,
     ZramWritebackIdleEnabled,
@@ -51,7 +69,6 @@ pub enum BoolProp {
 impl BoolProp {
     fn flag_name(&self) -> &'static str {
         match self {
-            Self::ZramEnabled => "zram.enabled",
             Self::ZramWritebackEnabled => "zram.writeback.enabled",
             Self::ZramWritebackHugeIdleEnabled => "zram.writeback.huge_idle.enabled",
             Self::ZramWritebackIdleEnabled => "zram.writeback.idle.enabled",
@@ -81,6 +98,7 @@ pub enum U64Prop {
     ZramWritebackMaxBytes,
     ZramWritebackMaxBytesPerDay,
     ZramRecompressionThresholdBytes,
+    ZramWritebackMinFreeSpaceMib,
 }
 
 impl U64Prop {
@@ -90,6 +108,7 @@ impl U64Prop {
             Self::ZramWritebackMaxBytes => "zram.writeback.max_bytes",
             Self::ZramWritebackMaxBytesPerDay => "zram.writeback.max_bytes_per_day",
             Self::ZramRecompressionThresholdBytes => "zram.recompression.threshold_bytes",
+            Self::ZramWritebackMinFreeSpaceMib => "zram.writeback.min_free_space_mib",
         }
     }
 
