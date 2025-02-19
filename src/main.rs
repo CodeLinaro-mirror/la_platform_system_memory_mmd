@@ -33,6 +33,8 @@ use log::error;
 use log::info;
 use log::warn;
 use log::LevelFilter;
+use mmd::block_dev::clear_block_device_scheduler;
+use mmd::block_dev::configure_block_device_queue_depth;
 use mmd::os::get_page_count;
 use mmd::os::get_page_size;
 use mmd::size_spec::parse_size_spec;
@@ -44,8 +46,8 @@ use mmd::zram::recompression::ZramRecompression;
 use mmd::zram::recompression::ZramRecompressionStatus;
 use mmd::zram::setup::activate_zram;
 use mmd::zram::setup::is_zram_swap_activated;
-use mmd::zram::setup::set_up_zram_backing_device;
 use mmd::zram::setup::SetupApiImpl;
+use mmd::zram::setup::ZramWritebackDevice;
 use mmd::zram::stats::load_total_zram_size;
 use mmd::zram::writeback::get_zram_writeback_status;
 use mmd::zram::writeback::ZramWriteback;
@@ -176,10 +178,26 @@ fn setup_zram_writeback() -> anyhow::Result<()> {
         .context("failed to update actual zram writeback device size")?;
 
     info!("setting up zram writeback device with size {}", backing_device_size);
-    set_up_zram_backing_device::<SysfsZramApiImpl, SetupApiImpl>(
+    let mut writeback_device = ZramWritebackDevice::create::<SetupApiImpl>(
         Path::new(ZRAM_WRITEBACK_FILE_PATH),
         backing_device_size,
     )?;
+
+    let device_path = &writeback_device.loop_device().path;
+    let device_name = device_path
+        .file_name()
+        .context("failed to get backing device name")?
+        .to_str()
+        .context("failed to convert backing device name to Unicode")?;
+    if let Err(e) = clear_block_device_scheduler(device_name) {
+        warn!("failed to clear writeback device scheduler: {e:?}");
+    }
+    if let Err(e) = configure_block_device_queue_depth(device_name, "/") {
+        warn!("failed to configure device queue depth: {e:?}");
+    }
+
+    writeback_device.set_zram_backing_device::<SysfsZramApiImpl>()?;
+
     Ok(())
 }
 
