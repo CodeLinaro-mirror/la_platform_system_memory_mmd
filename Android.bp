@@ -120,5 +120,8 @@ sysprop_library {
     srcs: ["MmdProperties.sysprop"],
     property_owner: "Platform",
     vendor_available: true,
+    ramdisk_available: true,
+    vendor_ramdisk_available: true,
+    recovery_available: true,
     api_packages: ["android.sysprop"],
 }
