@@ -168,3 +168,8 @@ pub fn create_zram_writeback_device<S: SetupApi>(
 
     Ok(loop_device)
 }
+
+/// Enables zram writeback limit.
+pub fn enable_zram_writeback_limit<Z: SysfsZramApi>() -> std::io::Result<()> {
+    Z::write_writeback_limit_enable("1")
+}

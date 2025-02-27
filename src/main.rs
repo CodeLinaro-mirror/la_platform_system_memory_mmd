@@ -46,6 +46,7 @@ use mmd::zram::recompression::ZramRecompression;
 use mmd::zram::recompression::ZramRecompressionStatus;
 use mmd::zram::setup::activate_zram;
 use mmd::zram::setup::create_zram_writeback_device;
+use mmd::zram::setup::enable_zram_writeback_limit;
 use mmd::zram::setup::is_zram_swap_activated;
 use mmd::zram::setup::SetupApiImpl;
 use mmd::zram::stats::load_total_zram_size;
@@ -141,6 +142,9 @@ fn setup_zram_writeback() -> anyhow::Result<()> {
             // Do nothing, we should proceed to set up the writeback device.
         }
     };
+
+    enable_zram_writeback_limit::<SysfsZramApiImpl>()
+        .context("failed to enable zram writeback limit")?;
 
     let backing_device_size_spec =
         StringProp::ZramWritebackDeviceSize.get(&DEFAULT_WRITEBACK_DEVICE_SIZE);
