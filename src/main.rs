@@ -33,6 +33,8 @@ use log::error;
 use log::info;
 use log::warn;
 use log::LevelFilter;
+use mmd::block_dev::clear_block_device_scheduler;
+use mmd::block_dev::configure_block_device_queue_depth;
 use mmd::os::get_page_count;
 use mmd::os::get_page_size;
 use mmd::size_spec::parse_size_spec;
@@ -43,8 +45,8 @@ use mmd::zram::recompression::get_zram_recompression_status;
 use mmd::zram::recompression::ZramRecompression;
 use mmd::zram::recompression::ZramRecompressionStatus;
 use mmd::zram::setup::activate_zram;
+use mmd::zram::setup::create_zram_writeback_device;
 use mmd::zram::setup::is_zram_swap_activated;
-use mmd::zram::setup::set_up_zram_backing_device;
 use mmd::zram::setup::SetupApiImpl;
 use mmd::zram::stats::load_total_zram_size;
 use mmd::zram::writeback::get_zram_writeback_status;
@@ -176,10 +178,28 @@ fn setup_zram_writeback() -> anyhow::Result<()> {
         .context("failed to update actual zram writeback device size")?;
 
     info!("setting up zram writeback device with size {}", backing_device_size);
-    set_up_zram_backing_device::<SysfsZramApiImpl, SetupApiImpl>(
+    let writeback_device = create_zram_writeback_device::<SetupApiImpl>(
         Path::new(ZRAM_WRITEBACK_FILE_PATH),
         backing_device_size,
     )?;
+
+    let device_path = writeback_device.path;
+    let device_name = device_path
+        .file_name()
+        .context("failed to get backing device name")?
+        .to_str()
+        .context("failed to convert backing device name to Unicode")?;
+    if let Err(e) = clear_block_device_scheduler(device_name) {
+        warn!("failed to clear writeback device scheduler: {e:?}");
+    }
+    if let Err(e) = configure_block_device_queue_depth(device_name, "/") {
+        warn!("failed to configure device queue depth: {e:?}");
+    }
+
+    SysfsZramApiImpl::write_backing_dev(
+        device_path.to_str().context("failed to get backing device path")?,
+    )?;
+
     Ok(())
 }
 
@@ -289,7 +309,7 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let zram_writeback = match load_zram_writeback_disk_size() {
+    let mut zram_writeback = match load_zram_writeback_disk_size() {
         Ok(Some(zram_writeback_disk_size)) => {
             info!("zram writeback is activated");
             Some(ZramWriteback::new(total_zram_size, zram_writeback_disk_size))
@@ -304,7 +324,7 @@ fn main() {
         }
     };
 
-    let zram_recompression = match get_zram_recompression_status::<SysfsZramApiImpl>() {
+    let mut zram_recompression = match get_zram_recompression_status::<SysfsZramApiImpl>() {
         Ok(status) => {
             if status == ZramRecompressionStatus::Activated {
                 info!("zram recompression is activated");
@@ -317,6 +337,32 @@ fn main() {
         Err(e) => {
             error!("failed to check zram recompression is activated: {e:?}");
             None
+        }
+    };
+
+    if zram_writeback.is_some() || zram_recompression.is_some() {
+        match is_idle_aging_supported() {
+            Ok(idle_aging_supported) => {
+                if !idle_aging_supported {
+                    warn!(
+                        "mmd zram maintenance is disabled due to missing kernel config. mmd zram \
+                        maintenance requires either CONFIG_ZRAM_TRACK_ENTRY_ACTIME or \
+                        CONFIG_ZRAM_MEMORY_TRACKING kernel config enabled for tracking idle pages \
+                        based on last accessed time."
+                    );
+                    // TODO: b/396439110 - Implement some zram maintenance fallback logic to
+                    // support the case when idle aging is not supported by the kernel. Eg: only
+                    // handle huge pages.
+                    zram_writeback = None;
+                    zram_recompression = None;
+                }
+            }
+            Err(e) => {
+                error!(
+                    "failed to check whether idle aging is supported, mmd zram maintenance is \
+                    enabled but might not work properly: {e:?}"
+                );
+            }
         }
     };
 
@@ -375,6 +421,23 @@ fn main() {
     binder::ProcessState::join_thread_pool();
 
     suspend_monitor_thread_handle.join().expect("thread join");
+}
+
+/// Whether zram idle aging is supported.
+///
+/// Idle aging requires either CONFIG_ZRAM_MEMORY_TRACKING or CONFIG_ZRAM_TRACK_ENTRY_ACTIME
+/// kernel config enabled to work. If it's not supported by the kernel, -EINVAL will be
+/// returned from writing a number to the idle file after the zram device is initialized.
+fn is_idle_aging_supported() -> std::io::Result<bool> {
+    if let Err(e) = SysfsZramApiImpl::set_idle(&u32::MAX.to_string()) {
+        if e.kind() == std::io::ErrorKind::InvalidInput {
+            Ok(false)
+        } else {
+            Err(e)
+        }
+    } else {
+        Ok(true)
+    }
 }
 
 /// Loads the zram writeback disk size.

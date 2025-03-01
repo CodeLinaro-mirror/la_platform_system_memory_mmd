@@ -21,7 +21,6 @@
 #[cfg(test)]
 mod tests;
 
-use std::cell::Cell;
 use std::fs::File;
 use std::fs::Permissions;
 use std::io;
@@ -29,6 +28,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use dm::loopdevice;
+use dm::loopdevice::LoopDevice;
 
 use crate::os::fallocate;
 use crate::zram::SysfsZramApi;
@@ -137,7 +137,7 @@ pub fn activate_zram<Z: SysfsZramApi, S: SetupApi>(
     Ok(())
 }
 
-/// Error from [set_up_zram_backing_device].
+/// Error from [create_zram_writeback_device].
 #[derive(Debug, thiserror::Error)]
 pub enum WritebackDeviceSetupError {
     /// Failed to create backing file
@@ -146,25 +146,17 @@ pub enum WritebackDeviceSetupError {
     /// Failed to create the backing device
     #[error("failed to create backing device: {0}")]
     CreateBackingDevice(anyhow::Error),
-    /// Failed to set up zram backing device
-    #[error("failed to set up zram backing device: {0}")]
-    Setup(std::io::Error),
 }
 
-/// Set up a zram backing device with provided file path and size.
-pub fn set_up_zram_backing_device<Z: SysfsZramApi, S: SetupApi>(
+/// Create a zram backing device with provided file path and size.
+pub fn create_zram_writeback_device<S: SetupApi>(
     file_path: &Path,
     device_size: u64,
-) -> std::result::Result<(), WritebackDeviceSetupError> {
+) -> std::result::Result<LoopDevice, WritebackDeviceSetupError> {
     let swap_file =
         File::create(file_path).map_err(WritebackDeviceSetupError::CreateBackingFile)?;
-    let success = Cell::new(false);
     scopeguard::defer! {
-        // TODO(b/390004071): Always unlink the zram swap file when the mmd service doesn't need to
-        // read the swap file anymore.
-        if !success.get() {
-            let _ = std::fs::remove_file(file_path);
-        }
+        let _ = std::fs::remove_file(file_path);
     }
     std::fs::set_permissions(file_path, Permissions::from_mode(0o600))
         .map_err(WritebackDeviceSetupError::CreateBackingFile)?;
@@ -174,14 +166,5 @@ pub fn set_up_zram_backing_device<Z: SysfsZramApi, S: SetupApi>(
     let loop_device = S::attach_loop_device(file_path, device_size)
         .map_err(WritebackDeviceSetupError::CreateBackingDevice)?;
 
-    // TODO(b/375432644): ConfigureIoScheduler
-    // TODO(b/375432644): ConfigureQueueDepth
-
-    Z::write_backing_dev(
-        loop_device.path.to_str().expect("loop device path should be valid unicode"),
-    )
-    .map_err(WritebackDeviceSetupError::Setup)?;
-
-    success.set(true);
-    Ok(())
+    Ok(loop_device)
 }
