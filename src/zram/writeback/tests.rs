@@ -864,3 +864,49 @@ fn mark_and_flush_pages_fails_to_record_history_by_limit_load_error() {
         Err(Error::Limit)
     ));
 }
+
+#[test]
+fn mark_and_flush_pages_output_details() {
+    let mock = MockContext::new();
+    mock.writeback.expect().returning(|_| Ok(()));
+    mock.set_idle.expect().returning(|_| Ok(()));
+    mock.setup_default_meminfo();
+    let params = Params {
+        max_bytes: 600 * DEFAULT_PAGE_SIZE,
+        min_bytes: 10 * DEFAULT_PAGE_SIZE,
+        max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE,
+        ..Default::default()
+    };
+    // zram utilization is 25%
+    let stats = Stats { orig_data_size: 500 * DEFAULT_PAGE_SIZE, ..Default::default() };
+    let suspend_history = SuspendHistory::new();
+    let mut zram_writeback = ZramWriteback::new_with_page_size(
+        2000 * DEFAULT_PAGE_SIZE,
+        1000 * DEFAULT_PAGE_SIZE,
+        DEFAULT_PAGE_SIZE,
+    );
+
+    mock.write_writeback_limit.expect().with(eq("100")).times(1).returning(|_| Ok(()));
+    mock.read_writeback_limit.expect().times(1).returning(|| Ok("90\n".to_string()));
+    // 10 huge_idle pages were written back.
+    mock.read_writeback_limit.expect().times(1).returning(|| Ok("80\n".to_string()));
+    // 20 idle pages were written back.
+    mock.read_writeback_limit.expect().times(1).returning(|| Ok("60\n".to_string()));
+    // 25 huge pages were written back.
+    mock.read_writeback_limit.expect().times(1).returning(|| Ok("35\n".to_string()));
+
+    let result = zram_writeback.mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
+        &params,
+        &stats,
+        &suspend_history,
+        TimeApiImpl::get_boot_time(),
+    );
+    assert!(result.is_ok());
+    let details = result.unwrap();
+    assert_eq!(details.limit_pages, 150);
+    assert_eq!(details.daily_limit_pages, 100);
+    assert_eq!(details.actual_limit_pages, 90);
+    assert_eq!(details.huge_idle.written_pages, 10);
+    assert_eq!(details.idle.written_pages, 20);
+    assert_eq!(details.huge.written_pages, 25);
+}
