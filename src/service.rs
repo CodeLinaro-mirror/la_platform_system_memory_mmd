@@ -48,7 +48,7 @@ impl MmdService {
 impl Interface for MmdService {}
 
 impl IMmd for MmdService {
-    fn doZramMaintenance(&self) -> BinderResult<()> {
+    fn doZramMaintenanceAsync(&self) -> BinderResult<()> {
         let mut ctx = self.ctx.lock().expect("mmd aborts on panics");
         let ZramContext { zram_writeback, zram_recompression, suspend_history, .. } =
             ctx.deref_mut();
@@ -94,6 +94,11 @@ impl IMmd for MmdService {
 
         Ok(())
     }
+
+    fn isZramMaintenanceSupported(&self) -> BinderResult<bool> {
+        let ctx = self.ctx.lock().expect("mmd aborts on panics");
+        Ok(ctx.zram_writeback.is_some() || ctx.zram_recompression.is_some())
+    }
 }
 
 fn load_zram_writeback_params() -> mmd::zram::writeback::Params {
@@ -131,4 +136,45 @@ fn load_zram_recompression_params() -> mmd::zram::recompression::Params {
     params.huge = BoolProp::ZramRecompressionHugeEnabled.get(params.huge);
     params.threshold_bytes = U64Prop::ZramRecompressionThresholdBytes.get(params.threshold_bytes);
     params
+}
+
+#[cfg(test)]
+mod tests {
+    use mmd::suspend_history::SuspendHistory;
+    use mmd::zram::recompression::ZramRecompression;
+    use mmd::zram::writeback::ZramWriteback;
+
+    use super::*;
+
+    #[test]
+    fn test_is_zram_maintenance_supported() {
+        assert!(!MmdService::new(Arc::new(Mutex::new(ZramContext {
+            zram_writeback: None,
+            zram_recompression: None,
+            suspend_history: SuspendHistory::new(),
+        })))
+        .isZramMaintenanceSupported()
+        .unwrap());
+        assert!(MmdService::new(Arc::new(Mutex::new(ZramContext {
+            zram_writeback: Some(ZramWriteback::new(1024 * 1024, 1024 * 1024)),
+            zram_recompression: None,
+            suspend_history: SuspendHistory::new(),
+        })))
+        .isZramMaintenanceSupported()
+        .unwrap());
+        assert!(MmdService::new(Arc::new(Mutex::new(ZramContext {
+            zram_writeback: None,
+            zram_recompression: Some(ZramRecompression::new()),
+            suspend_history: SuspendHistory::new(),
+        })))
+        .isZramMaintenanceSupported()
+        .unwrap());
+        assert!(MmdService::new(Arc::new(Mutex::new(ZramContext {
+            zram_writeback: Some(ZramWriteback::new(1024 * 1024, 1024 * 1024)),
+            zram_recompression: Some(ZramRecompression::new()),
+            suspend_history: SuspendHistory::new(),
+        })))
+        .isZramMaintenanceSupported()
+        .unwrap());
+    }
 }
