@@ -227,3 +227,13 @@ fn set_up_zram_backing_device_failed_to_create_backing_device() {
     ));
     assert!(!std::fs::exists(backing_file).unwrap());
 }
+
+#[test]
+fn enable_zram_writeback_limit_success() {
+    let _m = ZRAM_API_MTX.lock();
+    let mock = MockSysfsZramApi::write_writeback_limit_enable_context();
+
+    mock.expect().with(eq("1")).times(1).returning(|_| Ok(()));
+
+    assert!(enable_zram_writeback_limit::<MockSysfsZramApi>().is_ok());
+}
