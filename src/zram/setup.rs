@@ -21,11 +21,13 @@
 #[cfg(test)]
 mod tests;
 
+use std::cell::Cell;
 use std::fs::File;
 use std::fs::Permissions;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::path::PathBuf;
 
 use dm::loopdevice;
 use dm::loopdevice::LoopDevice;
@@ -137,7 +139,7 @@ pub fn activate_zram<Z: SysfsZramApi, S: SetupApi>(
     Ok(())
 }
 
-/// Error from [create_zram_writeback_device].
+/// Error from [ZramWritebackDevice::create].
 #[derive(Debug, thiserror::Error)]
 pub enum WritebackDeviceSetupError {
     /// Failed to create backing file
@@ -148,28 +150,64 @@ pub enum WritebackDeviceSetupError {
     CreateBackingDevice(anyhow::Error),
 }
 
-/// Create a zram backing device with provided file path and size.
-pub fn create_zram_writeback_device<S: SetupApi>(
-    file_path: &Path,
-    device_size: u64,
-) -> std::result::Result<LoopDevice, WritebackDeviceSetupError> {
-    let swap_file =
-        File::create(file_path).map_err(WritebackDeviceSetupError::CreateBackingFile)?;
-    scopeguard::defer! {
-        let _ = std::fs::remove_file(file_path);
-    }
-    std::fs::set_permissions(file_path, Permissions::from_mode(0o600))
-        .map_err(WritebackDeviceSetupError::CreateBackingFile)?;
-
-    fallocate(&swap_file, device_size).map_err(WritebackDeviceSetupError::CreateBackingFile)?;
-
-    let loop_device = S::attach_loop_device(file_path, device_size)
-        .map_err(WritebackDeviceSetupError::CreateBackingDevice)?;
-
-    Ok(loop_device)
+/// Information about zram backing device to be used for setting up zram writeback.
+pub struct ZramWritebackDevice {
+    loop_device: LoopDevice,
+    backing_file_path: PathBuf,
+    setup_succeeded: bool,
 }
 
-/// Enables zram writeback limit.
-pub fn enable_zram_writeback_limit<Z: SysfsZramApi>() -> std::io::Result<()> {
-    Z::write_writeback_limit_enable("1")
+impl ZramWritebackDevice {
+    /// Create a new zram writeback device.
+    pub fn create<S: SetupApi>(
+        file_path: &Path,
+        device_size: u64,
+    ) -> std::result::Result<Self, WritebackDeviceSetupError> {
+        let swap_file =
+            File::create(file_path).map_err(WritebackDeviceSetupError::CreateBackingFile)?;
+        let success = Cell::new(false);
+        scopeguard::defer! {
+            if !success.get() {
+                let _ = std::fs::remove_file(file_path);
+            }
+        }
+        std::fs::set_permissions(file_path, Permissions::from_mode(0o600))
+            .map_err(WritebackDeviceSetupError::CreateBackingFile)?;
+
+        fallocate(&swap_file, device_size).map_err(WritebackDeviceSetupError::CreateBackingFile)?;
+
+        let loop_device = S::attach_loop_device(file_path, device_size)
+            .map_err(WritebackDeviceSetupError::CreateBackingDevice)?;
+
+        success.set(true);
+        Ok(ZramWritebackDevice {
+            loop_device,
+            backing_file_path: PathBuf::from(file_path),
+            setup_succeeded: false,
+        })
+    }
+
+    /// Attach the writeback device as the zram backing device
+    pub fn set_zram_backing_device<Z: SysfsZramApi>(mut self) -> std::io::Result<()> {
+        Z::write_backing_dev(
+            self.loop_device.path.to_str().expect("loop device path should be valid unicode"),
+        )?;
+        self.setup_succeeded = true;
+        Ok(())
+    }
+
+    /// The loop device being used as zram writeback device
+    pub fn loop_device(&mut self) -> &mut LoopDevice {
+        &mut self.loop_device
+    }
+}
+
+impl Drop for ZramWritebackDevice {
+    fn drop(&mut self) {
+        // TODO(b/390004071): Always unlink the zram swap file when the mmd service doesn't need to
+        // read the swap file anymore.
+        if !self.setup_succeeded {
+            let _ = std::fs::remove_file(&self.backing_file_path);
+        }
+    }
 }

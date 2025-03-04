@@ -33,7 +33,6 @@ const ZRAM_IDLE_PATH: &str = "/sys/block/zram0/idle";
 // Files for writeback
 const ZRAM_BACKING_DEV_PATH: &str = "/sys/block/zram0/backing_dev";
 const ZRAM_WRITEBACK_PATH: &str = "/sys/block/zram0/writeback";
-const ZRAM_WRITEBACK_LIMIT_ENABLE_PATH: &str = "/sys/block/zram0/writeback_limit_enable";
 const ZRAM_WRITEBACK_LIMIT_PATH: &str = "/sys/block/zram0/writeback_limit";
 const ZRAM_BD_STAT_PATH: &str = "/sys/block/zram0/bd_stat";
 
@@ -71,8 +70,6 @@ pub trait SysfsZramApi {
     fn write_backing_dev(contents: &str) -> io::Result<()>;
     /// Write contents to "/sys/block/zram0/writeback".
     fn writeback(contents: &str) -> io::Result<()>;
-    /// Write contents to "/sys/block/zram0/writeback_limit_enable".
-    fn write_writeback_limit_enable(contents: &str) -> io::Result<()>;
     /// Write contents to "/sys/block/zram0/writeback_limit".
     fn write_writeback_limit(contents: &str) -> io::Result<()>;
     /// Read "/sys/block/zram0/writeback_limit".
@@ -122,10 +119,6 @@ impl SysfsZramApi for SysfsZramApiImpl {
 
     fn write_writeback_limit(contents: &str) -> io::Result<()> {
         std::fs::write(ZRAM_WRITEBACK_LIMIT_PATH, contents)
-    }
-
-    fn write_writeback_limit_enable(contents: &str) -> io::Result<()> {
-        std::fs::write(ZRAM_WRITEBACK_LIMIT_ENABLE_PATH, contents)
     }
 
     fn read_writeback_limit() -> io::Result<String> {
