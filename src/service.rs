@@ -21,6 +21,7 @@ use anyhow::Context;
 use binder::Interface;
 use binder::Result as BinderResult;
 use log::error;
+use log::info;
 use mmd::os::MeminfoApiImpl;
 use mmd::suspend_history::SuspendHistory;
 use mmd::time::TimeApi;
@@ -146,7 +147,22 @@ fn handle_zram_writeback(
     update_writeback_metrics(atom, &result);
 
     match result {
-        Ok(_) | Err(ZramWritebackError::BackoffTime) | Err(ZramWritebackError::Limit) => {}
+        Ok(details) => {
+            let total_written_pages = details
+                .huge_idle
+                .written_pages
+                .saturating_add(details.idle.written_pages)
+                .saturating_add(details.huge.written_pages);
+            if total_written_pages > 0 {
+                info!(
+                    "zram writeback: huge_idle: {} pages, idle: {} pages, huge: {} pages",
+                    details.huge_idle.written_pages,
+                    details.idle.written_pages,
+                    details.huge.written_pages
+                );
+            }
+        }
+        Err(ZramWritebackError::BackoffTime) | Err(ZramWritebackError::Limit) => {}
         Err(e) => error!("failed to zram writeback: {e:?}"),
     }
 }
