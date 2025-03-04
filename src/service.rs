@@ -68,16 +68,17 @@ impl IMmd for MmdService {
         let ZramContext { zram_writeback, zram_recompression, suspend_history, .. } =
             ctx.deref_mut();
 
-        // Execute recompression before writeback.
-        if BoolProp::ZramRecompressionEnabled.get(DEFAULT_ZRAM_RECOMPRESSION_ENABLED) {
-            if let Some(zram_recompression) = zram_recompression.as_mut() {
-                handle_zram_recompression(zram_recompression, suspend_history, &mut atom);
-            }
-        }
-
+        // Execute writeback before recompression. Current kernel decompresses
+        // pages in zram before writing it back to disk.
         if BoolProp::ZramWritebackEnabled.get(DEFAULT_ZRAM_WRITEBACK_ENABLED) {
             if let Some(zram_writeback) = zram_writeback.as_mut() {
                 handle_zram_writeback(zram_writeback, suspend_history, &mut atom);
+            }
+        }
+
+        if BoolProp::ZramRecompressionEnabled.get(DEFAULT_ZRAM_RECOMPRESSION_ENABLED) {
+            if let Some(zram_recompression) = zram_recompression.as_mut() {
+                handle_zram_recompression(zram_recompression, suspend_history, &mut atom);
             }
         }
 
