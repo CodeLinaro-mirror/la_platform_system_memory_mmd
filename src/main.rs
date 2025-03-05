@@ -45,9 +45,10 @@ use mmd::zram::recompression::get_zram_recompression_status;
 use mmd::zram::recompression::ZramRecompression;
 use mmd::zram::recompression::ZramRecompressionStatus;
 use mmd::zram::setup::activate_zram;
+use mmd::zram::setup::create_zram_writeback_device;
+use mmd::zram::setup::enable_zram_writeback_limit;
 use mmd::zram::setup::is_zram_swap_activated;
 use mmd::zram::setup::SetupApiImpl;
-use mmd::zram::setup::ZramWritebackDevice;
 use mmd::zram::stats::load_total_zram_size;
 use mmd::zram::writeback::get_zram_writeback_status;
 use mmd::zram::writeback::ZramWriteback;
@@ -142,6 +143,9 @@ fn setup_zram_writeback() -> anyhow::Result<()> {
         }
     };
 
+    enable_zram_writeback_limit::<SysfsZramApiImpl>()
+        .context("failed to enable zram writeback limit")?;
+
     let backing_device_size_spec =
         StringProp::ZramWritebackDeviceSize.get(&DEFAULT_WRITEBACK_DEVICE_SIZE);
     let partition_stat = statvfs("/data")?;
@@ -178,12 +182,12 @@ fn setup_zram_writeback() -> anyhow::Result<()> {
         .context("failed to update actual zram writeback device size")?;
 
     info!("setting up zram writeback device with size {}", backing_device_size);
-    let mut writeback_device = ZramWritebackDevice::create::<SetupApiImpl>(
+    let writeback_device = create_zram_writeback_device::<SetupApiImpl>(
         Path::new(ZRAM_WRITEBACK_FILE_PATH),
         backing_device_size,
     )?;
 
-    let device_path = &writeback_device.loop_device().path;
+    let device_path = writeback_device.path;
     let device_name = device_path
         .file_name()
         .context("failed to get backing device name")?
@@ -196,7 +200,9 @@ fn setup_zram_writeback() -> anyhow::Result<()> {
         warn!("failed to configure device queue depth: {e:?}");
     }
 
-    writeback_device.set_zram_backing_device::<SysfsZramApiImpl>()?;
+    SysfsZramApiImpl::write_backing_dev(
+        device_path.to_str().context("failed to get backing device path")?,
+    )?;
 
     Ok(())
 }
