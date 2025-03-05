@@ -181,12 +181,13 @@ fn set_up_zram_backing_device_success() {
             })
         });
     mock.write_backing_dev.expect().with(eq(loop_file_path)).returning(|_| Ok(()));
+    {
+        let writeback_device =
+            ZramWritebackDevice::create::<MockSetupApi>(&backing_file_path, writeback_device_size)
+                .unwrap();
+        assert!(writeback_device.set_zram_backing_device::<MockSysfsZramApi>().is_ok());
+    }
 
-    assert!(set_up_zram_backing_device::<MockSysfsZramApi, MockSetupApi>(
-        &backing_file_path,
-        writeback_device_size
-    )
-    .is_ok());
     assert_eq!(std::fs::metadata(&backing_file_path).unwrap().len(), writeback_device_size);
 }
 
@@ -199,7 +200,7 @@ fn set_up_zram_backing_device_failed_to_create_backing_file() {
     mock.write_backing_dev.expect().times(0);
 
     assert!(matches!(
-        set_up_zram_backing_device::<MockSysfsZramApi, MockSetupApi>(
+        ZramWritebackDevice::create::<MockSetupApi>(
             backing_file_path,
             DEFAULT_WRITEBACK_DEVICE_SIZE
         ),
@@ -218,7 +219,7 @@ fn set_up_zram_backing_device_failed_to_create_backing_device() {
     mock.write_backing_dev.expect().times(0);
 
     assert!(matches!(
-        set_up_zram_backing_device::<MockSysfsZramApi, MockSetupApi>(
+        ZramWritebackDevice::create::<MockSetupApi>(
             backing_file.path(),
             DEFAULT_WRITEBACK_DEVICE_SIZE
         ),
@@ -241,12 +242,14 @@ fn set_up_zram_backing_device_failed_to_set_up_zram_backing_device() {
         .expect()
         .returning(|_| Err(std::io::Error::other("failed to set backing device")));
 
-    assert!(matches!(
-        set_up_zram_backing_device::<MockSysfsZramApi, MockSetupApi>(
+    {
+        let writeback_device = ZramWritebackDevice::create::<MockSetupApi>(
             backing_file.path(),
-            DEFAULT_WRITEBACK_DEVICE_SIZE
-        ),
-        Err(WritebackDeviceSetupError::Setup(_))
-    ));
+            DEFAULT_WRITEBACK_DEVICE_SIZE,
+        )
+        .unwrap();
+        assert!(writeback_device.set_zram_backing_device::<MockSysfsZramApi>().is_err());
+    }
+
     assert!(!std::fs::exists(backing_file).unwrap());
 }
