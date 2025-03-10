@@ -185,8 +185,7 @@ fn setup_zram_writeback() -> Result<u64, WritebackSetupError> {
         .context("failed to enable zram writeback limit")
         .map_err(|e| WritebackSetupError {
             source: e,
-            // TODO: b/389760442 - Update with a new error code for enabling zram writeback limit.
-            reason: WritebackSetupResult::WritebackSetupUnspecified,
+            reason: WritebackSetupResult::WritebackSetupWritebackLimitEnableFail,
         })?;
 
     let backing_device_size_spec =
