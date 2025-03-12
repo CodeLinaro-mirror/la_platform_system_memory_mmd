@@ -462,17 +462,18 @@ fn main() {
         return;
     }
 
-    let total_zram_size = match load_total_zram_size::<SysfsZramApiImpl>() {
-        Ok(v) => v,
-        Err(e) => {
-            error!("failed to load total zram size: {e:?}");
-            std::process::exit(1);
-        }
-    };
     let mut zram_writeback = match load_zram_writeback_disk_size() {
         Ok(Some(zram_writeback_disk_size)) => {
             info!("zram writeback is activated");
-            Some(ZramWriteback::new(total_zram_size, zram_writeback_disk_size))
+            match load_total_zram_size::<SysfsZramApiImpl>() {
+                Ok(total_zram_size) => {
+                    Some(ZramWriteback::new(total_zram_size, zram_writeback_disk_size))
+                }
+                Err(e) => {
+                    error!("failed to load total zram size: {e:?}");
+                    None
+                }
+            }
         }
         Ok(None) => {
             info!("zram writeback is not activated");
