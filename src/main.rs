@@ -185,8 +185,7 @@ fn setup_zram_writeback() -> Result<u64, WritebackSetupError> {
         .context("failed to enable zram writeback limit")
         .map_err(|e| WritebackSetupError {
             source: e,
-            // TODO: b/389760442 - Update with a new error code for enabling zram writeback limit.
-            reason: WritebackSetupResult::WritebackSetupUnspecified,
+            reason: WritebackSetupResult::WritebackSetupWritebackLimitEnableFail,
         })?;
 
     let backing_device_size_spec =
@@ -462,17 +461,18 @@ fn main() {
         return;
     }
 
-    let total_zram_size = match load_total_zram_size::<SysfsZramApiImpl>() {
-        Ok(v) => v,
-        Err(e) => {
-            error!("failed to load total zram size: {e:?}");
-            std::process::exit(1);
-        }
-    };
     let mut zram_writeback = match load_zram_writeback_disk_size() {
         Ok(Some(zram_writeback_disk_size)) => {
             info!("zram writeback is activated");
-            Some(ZramWriteback::new(total_zram_size, zram_writeback_disk_size))
+            match load_total_zram_size::<SysfsZramApiImpl>() {
+                Ok(total_zram_size) => {
+                    Some(ZramWriteback::new(total_zram_size, zram_writeback_disk_size))
+                }
+                Err(e) => {
+                    error!("failed to load total zram size: {e:?}");
+                    None
+                }
+            }
         }
         Ok(None) => {
             info!("zram writeback is not activated");
