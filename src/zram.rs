@@ -50,7 +50,7 @@ const ZRAM_RECOMPRESS_PATH: &str = "/sys/block/zram0/recompress";
 /// * fn write_<file_name>(contents: &str) -> io::Result<()>
 ///
 /// We don't have naming conventions for files which is writable only.
-#[mockall::automock]
+#[cfg_attr(any(test, feature = "test_utils"), mockall::automock)]
 pub trait SysfsZramApi {
     /// Read "/sys/block/zram0/disksize".
     fn read_disksize() -> io::Result<String>;
