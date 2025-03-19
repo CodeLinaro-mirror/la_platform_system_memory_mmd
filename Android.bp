@@ -19,6 +19,9 @@ rust_defaults {
         "libmockall",
         "libnix",
         "librustutils",
+        "libstatslog_rust",
+        "libstatslog_rust_header",
+        "libstatspull_rust",
         "mmd_aidl_interface-rust",
     ],
 }
@@ -117,5 +120,8 @@ sysprop_library {
     srcs: ["MmdProperties.sysprop"],
     property_owner: "Platform",
     vendor_available: true,
+    ramdisk_available: true,
+    vendor_ramdisk_available: true,
+    recovery_available: true,
     api_packages: ["android.sysprop"],
 }
