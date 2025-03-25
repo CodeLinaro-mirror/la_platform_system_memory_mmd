@@ -13,10 +13,8 @@ rust_defaults {
         "libflags_rust",
         "liblogger",
         "liblog_rust",
-        "libmmd",
         "libmmd_flags_rust",
         "libmmdproperties_rust",
-        "libmockall",
         "libnix",
         "librustutils",
         "libstatslog_rust",
@@ -37,7 +35,6 @@ rust_defaults {
         "libscopeguard",
         "libdm_rust",
         "liblibc",
-        "libmockall",
         "libnix",
         "libthiserror",
     ],
@@ -48,6 +45,9 @@ rust_binary {
     defaults: ["mmd_defaults"],
     stem: "mmd",
     init_rc: ["mmd.rc"],
+    rustlibs: [
+        "libmmd",
+    ],
 }
 
 rust_library {
@@ -57,11 +57,28 @@ rust_library {
     host_supported: true,
 }
 
+rust_library {
+    name: "libmmd_test_utils",
+    crate_name: "mmd",
+    features: [
+        "test_utils",
+    ],
+    defaults: ["libmmd_defaults"],
+    host_supported: true,
+    rustlibs: [
+        "libmockall",
+    ],
+}
+
 rust_test {
     name: "mmd_unit_tests",
     defaults: ["mmd_defaults"],
     test_suites: ["general-tests"],
     auto_gen_config: true,
+    rustlibs: [
+        "libmockall",
+        "libmmd_test_utils",
+    ],
 }
 
 rust_test_host {
@@ -70,6 +87,7 @@ rust_test_host {
     test_suites: ["general-tests"],
     rustlibs: [
         "libtempfile",
+        "libmockall",
     ],
 }
 
