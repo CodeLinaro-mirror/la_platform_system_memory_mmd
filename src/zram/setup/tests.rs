@@ -173,22 +173,22 @@ fn set_up_zram_backing_device_success() {
 
     mock.attach_loop_device
         .expect()
-        .with(eq(backing_file_path.clone()), eq(writeback_device_size))
+        .withf(move |path, size| {
+            std::fs::metadata(path).unwrap().len() == writeback_device_size
+                && *size == writeback_device_size
+        })
         .returning(move |_, _| {
             Ok(loopdevice::LoopDevice {
                 file: tempfile::tempfile().unwrap(),
                 path: PathBuf::from(loop_file_path),
             })
         });
-    mock.write_backing_dev.expect().with(eq(loop_file_path)).returning(|_| Ok(()));
-    {
-        let writeback_device =
-            ZramWritebackDevice::create::<MockSetupApi>(&backing_file_path, writeback_device_size)
-                .unwrap();
-        assert!(writeback_device.set_zram_backing_device::<MockSysfsZramApi>().is_ok());
-    }
-
-    assert_eq!(std::fs::metadata(&backing_file_path).unwrap().len(), writeback_device_size);
+    assert!(create_zram_writeback_device::<MockSetupApi>(
+        &backing_file_path,
+        writeback_device_size
+    )
+    .is_ok());
+    assert!(!std::fs::exists(&backing_file_path).unwrap());
 }
 
 #[test]
@@ -200,7 +200,7 @@ fn set_up_zram_backing_device_failed_to_create_backing_file() {
     mock.write_backing_dev.expect().times(0);
 
     assert!(matches!(
-        ZramWritebackDevice::create::<MockSetupApi>(
+        create_zram_writeback_device::<MockSetupApi>(
             backing_file_path,
             DEFAULT_WRITEBACK_DEVICE_SIZE
         ),
@@ -219,7 +219,7 @@ fn set_up_zram_backing_device_failed_to_create_backing_device() {
     mock.write_backing_dev.expect().times(0);
 
     assert!(matches!(
-        ZramWritebackDevice::create::<MockSetupApi>(
+        create_zram_writeback_device::<MockSetupApi>(
             backing_file.path(),
             DEFAULT_WRITEBACK_DEVICE_SIZE
         ),
@@ -229,27 +229,11 @@ fn set_up_zram_backing_device_failed_to_create_backing_device() {
 }
 
 #[test]
-fn set_up_zram_backing_device_failed_to_set_up_zram_backing_device() {
-    let mock = MockContext::new();
-    let backing_file = tempfile::NamedTempFile::new().unwrap();
-    mock.attach_loop_device.expect().returning(move |_, _| {
-        Ok(loopdevice::LoopDevice {
-            file: tempfile::tempfile().unwrap(),
-            path: PathBuf::from("/dev/block/loop0"),
-        })
-    });
-    mock.write_backing_dev
-        .expect()
-        .returning(|_| Err(std::io::Error::other("failed to set backing device")));
+fn enable_zram_writeback_limit_success() {
+    let _m = ZRAM_API_MTX.lock();
+    let mock = MockSysfsZramApi::write_writeback_limit_enable_context();
 
-    {
-        let writeback_device = ZramWritebackDevice::create::<MockSetupApi>(
-            backing_file.path(),
-            DEFAULT_WRITEBACK_DEVICE_SIZE,
-        )
-        .unwrap();
-        assert!(writeback_device.set_zram_backing_device::<MockSysfsZramApi>().is_err());
-    }
+    mock.expect().with(eq("1")).times(1).returning(|_| Ok(()));
 
-    assert!(!std::fs::exists(backing_file).unwrap());
+    assert!(enable_zram_writeback_limit::<MockSysfsZramApi>().is_ok());
 }
