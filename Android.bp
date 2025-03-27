@@ -37,6 +37,7 @@ rust_defaults {
         "liblibc",
         "libnix",
         "libthiserror",
+        "liblog_rust",
     ],
 }
 
