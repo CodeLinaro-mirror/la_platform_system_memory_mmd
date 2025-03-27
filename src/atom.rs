@@ -17,6 +17,7 @@
 use log::error;
 use mmd::os::get_page_size;
 use mmd::zram::recompression::Error as ZramRecompressionError;
+use mmd::zram::setup::ZramActivationError;
 use mmd::zram::stats::ZramBdStat;
 use mmd::zram::stats::ZramMmStat;
 use mmd::zram::writeback::Error as ZramWritebackError;
@@ -28,6 +29,11 @@ use statslog_rust::zram_maintenance_executed::RecompressionResult;
 use statslog_rust::zram_maintenance_executed::WritebackResult;
 use statslog_rust::zram_maintenance_executed::ZramMaintenanceExecuted;
 use statslog_rust::zram_mm_stat_mmd::ZramMmStatMmd;
+use statslog_rust::zram_setup_executed::CompAlgorithmSetupResult;
+use statslog_rust::zram_setup_executed::RecompressionSetupResult;
+use statslog_rust::zram_setup_executed::WritebackSetupResult;
+use statslog_rust::zram_setup_executed::ZramSetupExecuted;
+use statslog_rust::zram_setup_executed::ZramSetupResult;
 use statspull_rust::StatsPullResult;
 
 const KB: u64 = 1024;
@@ -161,6 +167,35 @@ fn generate_zram_bd_stat_atom<Z: SysfsZramApi>() -> Result<ZramBdStatMmd, mmd::z
         bd_reads_kb: u64_to_i64(stat.bd_reads_pages.saturating_mul(kb_per_page)),
         bd_writes_kb: u64_to_i64(stat.bd_writes_pages.saturating_mul(kb_per_page)),
     })
+}
+
+/// Update [ZramSetupExecuted] based on the result of zram activation.
+pub fn update_zram_setup_metrics(
+    atom: &mut ZramSetupExecuted,
+    result: &Result<(), ZramActivationError>,
+) {
+    atom.zram_setup_result = match result {
+        Ok(_) => ZramSetupResult::ZramSetupSuccess,
+        Err(ZramActivationError::UpdateZramDiskSize(_)) => {
+            ZramSetupResult::ZramSetupUpdateDiskSizeFail
+        }
+        Err(ZramActivationError::SwapOn(_)) => ZramSetupResult::ZramSetupSwapOnFail,
+        Err(ZramActivationError::ExecuteMkSwap(_)) | Err(ZramActivationError::MkSwap(_)) => {
+            ZramSetupResult::ZramSetupMkSwapFail
+        }
+    };
+}
+
+/// Create the default ZramSetupExecuted atom.
+pub fn create_default_setup_atom() -> ZramSetupExecuted {
+    ZramSetupExecuted {
+        zram_setup_result: ZramSetupResult::ZramSetupUnspecified,
+        comp_algorithm_setup_result: CompAlgorithmSetupResult::CompAlgorithmSetupUnspecified,
+        writeback_setup_result: WritebackSetupResult::WritebackSetupUnspecified,
+        recompression_setup_result: RecompressionSetupResult::RecompressionSetupUnspecified,
+        zram_size_mb: 0,
+        writeback_size_mb: 0,
+    }
 }
 
 #[cfg(test)]
