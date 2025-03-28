@@ -334,13 +334,7 @@ impl ZramWriteback {
             Mode::Huge => "huge",
         };
 
-        if let Err(e) = Z::writeback(mode) {
-            // If writeback fails, we assume that all writeback_limit was consumed conservatively.
-            self.history.record(writeback_limit, now);
-            return Err(Error::Writeback(e));
-        }
-
-        self.last_writeback_at = Some(now);
+        let result = Z::writeback(mode);
 
         // If reading writeback_limit fails, we assume that all writeback_limit was consumed
         // conservatively.
@@ -348,6 +342,18 @@ impl ZramWriteback {
         let pages_written = writeback_limit.saturating_sub(current_writeback_limit);
         self.history.record(pages_written, now);
         details.written_pages = pages_written;
+
+        if let Err(e) = result {
+            // When zram writeback reaches the writeback_limit, kernel stop writing back and returns
+            // EIO. EIO with zero writeback_limit is not an error.
+            let is_writeback_limit_reached =
+                e.raw_os_error() == Some(libc::EIO) && current_writeback_limit == 0;
+            if !is_writeback_limit_reached {
+                return Err(Error::Writeback(e));
+            }
+        }
+
+        self.last_writeback_at = Some(now);
 
         Ok(current_writeback_limit)
     }
