@@ -19,6 +19,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::path::PathBuf;
 
+use log::debug;
+
 /// Error from block device operations.
 #[derive(Debug, thiserror::Error)]
 pub enum BlockDeviceError {
@@ -79,12 +81,15 @@ fn configure_block_device_queue_depth_with_sysfs(
 /// which the file exists.
 fn find_backing_block_device(file_path: &Path, sysfs_path: &str) -> Result<String> {
     let mut device_name = get_block_device_name(file_path, sysfs_path)?;
+    debug!("{file_path:?} is backed by {device_name}");
 
     while let Some(parent_device) = get_parent_block_device(&device_name, sysfs_path)? {
+        debug!("{device_name} -> {parent_device}");
         device_name = parent_device;
     }
 
     device_name = partition_parent(&device_name, sysfs_path)?;
+    debug!("Partition parent: {device_name}");
 
     Ok(device_name)
 }
@@ -98,6 +103,7 @@ fn get_block_device_name(file_path: &Path, sysfs_path: &str) -> Result<String> {
     // TODO: b/388993276 - Use nix::sys::stat::major|minor once they are configured to be built for Android.
     // SAFETY: devnum should be valid because it's from file metadata.
     let (major, minor) = unsafe { (libc::major(devnum), libc::minor(devnum)) };
+    debug!("{file_path:?} device numbers: {major}:{minor}");
     let device_path = std::fs::canonicalize(format!("{sysfs_path}/dev/block/{major}:{minor}"))?;
     Ok(device_path
         .file_name()
