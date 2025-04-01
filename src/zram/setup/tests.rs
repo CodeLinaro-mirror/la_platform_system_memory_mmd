@@ -61,6 +61,8 @@ struct MockContext<'a> {
     swapon: crate::zram::setup::__mock_MockSetupApi_SetupApi::__swapon::Context,
     attach_loop_device:
         crate::zram::setup::__mock_MockSetupApi_SetupApi::__attach_loop_device::Context,
+    read_comp_algorithm:
+        crate::zram::__mock_MockSysfsZramApi_SysfsZramApi::__read_comp_algorithm::Context,
     // Lock will be released after mock contexts are dropped.
     _setup_lock: LockResult<MutexGuard<'a, ()>>,
     _zram_lock: LockResult<MutexGuard<'a, ()>>,
@@ -77,6 +79,7 @@ impl MockContext<'_> {
             mkswap: MockSetupApi::mkswap_context(),
             swapon: MockSetupApi::swapon_context(),
             attach_loop_device: MockSetupApi::attach_loop_device_context(),
+            read_comp_algorithm: MockSysfsZramApi::read_comp_algorithm_context(),
             _setup_lock,
             _zram_lock,
         }
@@ -236,4 +239,40 @@ fn enable_zram_writeback_limit_success() {
     mock.expect().with(eq("1")).times(1).returning(|_| Ok(()));
 
     assert!(enable_zram_writeback_limit::<MockSysfsZramApi>().is_ok());
+}
+
+#[test]
+fn get_supported_compression_algorithms_multiple() {
+    let mock = MockContext::new();
+    mock.read_comp_algorithm.expect().returning(|| Ok("[lzo] lz4 zstd lzo-rle".to_string()));
+
+    let algorithms = get_supported_compression_algorithms::<MockSysfsZramApi>().unwrap();
+    assert_eq!(algorithms, vec!["lzo", "lz4", "zstd", "lzo-rle"]);
+}
+
+#[test]
+fn get_supported_compression_algorithms_single() {
+    let mock = MockContext::new();
+    mock.read_comp_algorithm.expect().returning(|| Ok("[zstd]".to_string()));
+
+    let algorithms = get_supported_compression_algorithms::<MockSysfsZramApi>().unwrap();
+    assert_eq!(algorithms, vec!["zstd"]);
+}
+
+#[test]
+fn get_supported_compression_algorithms_empty() {
+    let mock = MockContext::new();
+    mock.read_comp_algorithm.expect().returning(|| Ok("".to_string()));
+
+    let algorithms = get_supported_compression_algorithms::<MockSysfsZramApi>().unwrap();
+    assert!(algorithms.is_empty());
+}
+
+#[test]
+fn get_supported_compression_algorithms_read_error() {
+    let mock = MockContext::new();
+    mock.read_comp_algorithm.expect().returning(|| Err(io::Error::other("read failed")));
+
+    let result = get_supported_compression_algorithms::<MockSysfsZramApi>();
+    assert!(result.is_err());
 }

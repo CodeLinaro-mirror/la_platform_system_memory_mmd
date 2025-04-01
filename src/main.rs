@@ -48,6 +48,7 @@ use mmd::zram::recompression::ZramRecompressionStatus;
 use mmd::zram::setup::activate_zram;
 use mmd::zram::setup::create_zram_writeback_device;
 use mmd::zram::setup::enable_zram_writeback_limit;
+use mmd::zram::setup::get_supported_compression_algorithms;
 use mmd::zram::setup::is_zram_swap_activated;
 use mmd::zram::setup::SetupApiImpl;
 use mmd::zram::setup::WritebackDeviceSetupError;
@@ -325,6 +326,24 @@ fn setup_zram_recompression() -> Result<(), RecompressionError> {
 
     let recompression_algorithm =
         StringProp::ZramRecompressionAlgorithm.get(DEFAULT_ZRAM_RECOMPRESSION_ALGORITHM);
+    let supported_algorithms = get_supported_compression_algorithms::<SysfsZramApiImpl>()
+        .context("failed to get supported zram compression algorithms")
+        .map_err(|e| RecompressionError {
+            source: e,
+            // TODO: b/402163036 - Add ReadSupportedAlgorithms error code for recompression setup result.
+            reason: RecompressionSetupResult::RecompressionSetupUnspecified,
+        })?;
+    if !supported_algorithms.contains(&recompression_algorithm) {
+        return Err(RecompressionError {
+            source: anyhow!(
+                "zram recompression algorithm {recompression_algorithm} is not supported by the \
+                kernel, please use one of the following algorithms: {supported_algorithms:?}"
+            ),
+            // TODO: b/402163036 - Add InvalidInput error code for recompression setup result.
+            reason: RecompressionSetupResult::RecompressionSetupUnspecified,
+        });
+    }
+
     let recomp_algo_config = format!("algo={recompression_algorithm}");
     SysfsZramApiImpl::write_recomp_algorithm(&recomp_algo_config)
         .context(format!(
@@ -335,6 +354,47 @@ fn setup_zram_recompression() -> Result<(), RecompressionError> {
             reason: RecompressionSetupResult::RecompressionSetupSetRecompAlgorithmFail,
         })?;
 
+    Ok(())
+}
+
+#[derive(thiserror::Error)]
+#[error("{source}")]
+struct CompressionAlgoSetupError {
+    source: anyhow::Error,
+    reason: CompAlgorithmSetupResult,
+}
+
+impl std::fmt::Debug for CompressionAlgoSetupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{0:?}", self.source)
+    }
+}
+
+fn setup_zram_comp_algorithm(comp_algorithm: String) -> Result<(), CompressionAlgoSetupError> {
+    let supported_algorithms = get_supported_compression_algorithms::<SysfsZramApiImpl>()
+        .context("failed to get supported zram compression algorithms")
+        .map_err(|e| CompressionAlgoSetupError {
+            source: e,
+            // TODO: b/402163036 - Add ReadSupportedAlgorithms error code for compression algo setup
+            // result.
+            reason: CompAlgorithmSetupResult::CompAlgorithmSetupUnspecified,
+        })?;
+    if !supported_algorithms.contains(&comp_algorithm) {
+        return Err(CompressionAlgoSetupError {
+            source: anyhow!(
+                "zram compression algorithm {comp_algorithm} is not supported by the \
+                kernel, please use one of the following algorithms: {supported_algorithms:?}"
+            ),
+            // TODO: b/402163036 - Add InvalidInput error code for compression algo setup result.
+            reason: CompAlgorithmSetupResult::CompAlgorithmSetupUnspecified,
+        });
+    }
+    SysfsZramApiImpl::write_comp_algorithm(&comp_algorithm)
+        .context(format!("Failed to set up compression algorithm with config {comp_algorithm}"))
+        .map_err(|e| CompressionAlgoSetupError {
+            source: e,
+            reason: CompAlgorithmSetupResult::CompAlgorithmSetupFail,
+        })?;
     Ok(())
 }
 
@@ -396,17 +456,15 @@ fn setup_zram(zram_setup_atom: &mut ZramSetupExecuted) -> anyhow::Result<()> {
     )?;
     let comp_algorithm = StringProp::ZramCompAlgorithm.get("");
     if !comp_algorithm.is_empty() {
-        match SysfsZramApiImpl::write_comp_algorithm(&comp_algorithm) {
+        match setup_zram_comp_algorithm(comp_algorithm) {
             Ok(_) => {
                 zram_setup_atom.comp_algorithm_setup_result =
                     CompAlgorithmSetupResult::CompAlgorithmSetupSuccess;
             }
             Err(e) => {
-                // Continue to utilize zram with default algorithm if specifying algorithm fails
-                // (e.g. the algorithm is not supported by the kernel).
+                // Continue to utilize zram with default algorithm if specifying algorithm fails.
                 error!("failed to update zram comp algorithm: {e:?}");
-                zram_setup_atom.comp_algorithm_setup_result =
-                    CompAlgorithmSetupResult::CompAlgorithmSetupFail;
+                zram_setup_atom.comp_algorithm_setup_result = e.reason;
             }
         }
     }

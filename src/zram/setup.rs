@@ -173,3 +173,17 @@ pub fn create_zram_writeback_device<S: SetupApi>(
 pub fn enable_zram_writeback_limit<Z: SysfsZramApi>() -> std::io::Result<()> {
     Z::write_writeback_limit_enable("1")
 }
+
+/// Gets supported compression algorithms
+pub fn get_supported_compression_algorithms<Z: SysfsZramApi>() -> std::io::Result<Vec<String>> {
+    let contents = Z::read_comp_algorithm()?;
+    let supported_algorithms = contents.split_whitespace().map(|s|
+        // Selected algorithm is in square brackets
+        if s.starts_with("[") && s.ends_with("]") {
+            s[1..s.len() - 1].to_string()
+        } else {
+            s.to_string()
+        }
+    ).collect();
+    Ok(supported_algorithms)
+}
