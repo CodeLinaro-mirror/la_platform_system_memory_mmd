@@ -29,7 +29,7 @@ use crate::os::MeminfoApi;
 use crate::suspend_history::SuspendHistory;
 use crate::time::BootTime;
 use crate::zram::idle::calculate_idle_time;
-use crate::zram::idle::set_zram_idle_time;
+use crate::zram::idle::IdleMarker;
 use crate::zram::writeback::history::ZramWritebackHistory;
 use crate::zram::SysfsZramApi;
 
@@ -50,7 +50,10 @@ pub enum Error {
     CalculateIdle(#[from] crate::zram::idle::CalculateError),
     /// failure on setting zram idle
     #[error("set zram idle {0}")]
-    MarkIdle(std::io::Error),
+    MarkIdle(Box<dyn std::error::Error>),
+    /// you need to mark idle later again.
+    #[error("idle pages are not ready to mark yet")]
+    TryMarkIdleAgain,
     /// failure on writing to /sys/block/zram0/writeback
     #[error("writeback: {0}")]
     Writeback(std::io::Error),
@@ -223,6 +226,7 @@ impl ZramWriteback {
         params: &Params,
         stats: &Stats,
         suspend_history: &SuspendHistory,
+        idle_marker: &dyn IdleMarker,
         now: BootTime,
     ) -> Result<WritebackDetails> {
         if let Some(last_at) = self.last_writeback_at {
@@ -251,6 +255,7 @@ impl ZramWriteback {
                 params,
                 Mode::HugeIdle,
                 suspend_history,
+                idle_marker,
                 &mut details.huge_idle,
                 now,
             )?;
@@ -261,6 +266,7 @@ impl ZramWriteback {
                 params,
                 Mode::Idle,
                 suspend_history,
+                idle_marker,
                 &mut details.idle,
                 now,
             )?;
@@ -271,6 +277,7 @@ impl ZramWriteback {
                 params,
                 Mode::Huge,
                 suspend_history,
+                idle_marker,
                 &mut details.huge,
                 now,
             )?;
@@ -307,12 +314,15 @@ impl ZramWriteback {
         std::cmp::min(limit_pages, max_pages)
     }
 
+    // TODO: b/408364803 - resolve clippy::too_many_arguments.
+    #[allow(clippy::too_many_arguments)]
     fn writeback<Z: SysfsZramApi, M: MeminfoApi>(
         &mut self,
         writeback_limit: u64,
         params: &Params,
         mode: Mode,
         suspend_history: &SuspendHistory,
+        idle_marker: &dyn IdleMarker,
         details: &mut WritebackModeDetails,
         now: BootTime,
     ) -> Result<u64> {
@@ -323,7 +333,11 @@ impl ZramWriteback {
                 let idle_age = idle_age.saturating_add(
                     suspend_history.calculate_total_suspend_duration(idle_age, now),
                 );
-                set_zram_idle_time::<Z>(idle_age).map_err(Error::MarkIdle)?;
+                match idle_marker.ensure_idle_pages_marked(idle_age) {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(Error::TryMarkIdleAgain),
+                    Err(e) => Err(Error::MarkIdle(e)),
+                }?;
             }
             Mode::Huge => {}
         }

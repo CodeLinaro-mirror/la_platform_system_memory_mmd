@@ -42,6 +42,9 @@ use mmd::size_spec::parse_size_spec;
 use mmd::suspend_history::SuspendHistory;
 use mmd::suspend_history::SuspendMonitor;
 use mmd::time::TimeApiImpl;
+use mmd::zram::idle::IdleMarker;
+use mmd::zram::idle::TrackedIdleMarker;
+use mmd::zram::idle::UntrackedIdleMarker;
 use mmd::zram::recompression::get_zram_recompression_status;
 use mmd::zram::recompression::ZramRecompression;
 use mmd::zram::recompression::ZramRecompressionStatus;
@@ -77,10 +80,33 @@ use crate::properties::is_zram_enabled;
 use crate::properties::BoolProp;
 use crate::properties::StringProp;
 
+enum ZramIdleMarker {
+    /// When zram is built with idle tracking support via CONFIG_ZRAM_MEMORY_TRACKING or
+    /// CONFIG_ZRAM_TRACK_ENTRY_ACTIME, we will mark blocks as idle based on the calculations
+    /// performed by mmd.
+    Tracked(TrackedIdleMarker<SysfsZramApiImpl>),
+
+    /// If zram does not support tracking our only option for idle, writeback is periodically
+    /// marking all blocks in zram as idle. Any blocks remaining after another idle period will
+    /// be known to be at least the idle period in age. This approach has the limitation that
+    /// we can never writeback more frequently than the idle period.
+    Untracked(UntrackedIdleMarker<TimeApiImpl>),
+}
+
+impl ZramIdleMarker {
+    fn as_idle_marker(&self) -> &dyn IdleMarker {
+        match self {
+            ZramIdleMarker::Tracked(m) => m,
+            ZramIdleMarker::Untracked(m) => m,
+        }
+    }
+}
+
 struct ZramContext {
     zram_writeback: Option<ZramWriteback>,
     zram_recompression: Option<ZramRecompression>,
     suspend_history: SuspendHistory,
+    idle_marker: ZramIdleMarker,
     last_maintenance_at: Instant,
 }
 
@@ -463,7 +489,7 @@ fn main() {
         return;
     }
 
-    let mut zram_writeback = match load_zram_writeback_disk_size() {
+    let zram_writeback = match load_zram_writeback_disk_size() {
         Ok(Some(zram_writeback_disk_size)) => {
             info!("zram writeback is activated");
             match load_total_zram_size::<SysfsZramApiImpl>() {
@@ -486,7 +512,7 @@ fn main() {
         }
     };
 
-    let mut zram_recompression = match get_zram_recompression_status::<SysfsZramApiImpl>() {
+    let zram_recompression = match get_zram_recompression_status::<SysfsZramApiImpl>() {
         Ok(status) => {
             if status == ZramRecompressionStatus::Activated {
                 info!("zram recompression is activated");
@@ -502,21 +528,20 @@ fn main() {
         }
     };
 
+    let mut idle_marker = ZramIdleMarker::Tracked(TrackedIdleMarker::<SysfsZramApiImpl>::new());
     if zram_writeback.is_some() || zram_recompression.is_some() {
         match is_idle_aging_supported() {
             Ok(idle_aging_supported) => {
                 if !idle_aging_supported {
                     warn!(
-                        "mmd zram maintenance is disabled due to missing kernel config. mmd zram \
-                        maintenance requires either CONFIG_ZRAM_TRACK_ENTRY_ACTIME or \
-                        CONFIG_ZRAM_MEMORY_TRACKING kernel config enabled for tracking idle pages \
-                        based on last accessed time."
+                        "Neither CONFIG_ZRAM_MEMORY_TRACKING nor CONFIG_ZRAM_TRACK_ENTRY_ACTIME \
+                        kernel config is enabled. Fallback to untracked idle page marker."
                     );
-                    // TODO: b/396439110 - Implement some zram maintenance fallback logic to
-                    // support the case when idle aging is not supported by the kernel. Eg: only
-                    // handle huge pages.
-                    zram_writeback = None;
-                    zram_recompression = None;
+                    let mut marker = UntrackedIdleMarker::<TimeApiImpl>::new();
+                    if let Err(e) = marker.refresh::<SysfsZramApiImpl>() {
+                        error!("failed to refresh untracked idle page marker on start: {e:?}");
+                    }
+                    idle_marker = ZramIdleMarker::Untracked(marker);
                 }
             }
             Err(e) => {
@@ -526,12 +551,13 @@ fn main() {
                 );
             }
         }
-    };
+    }
 
     let ctx = Arc::new(Mutex::new(ZramContext {
         zram_writeback,
         zram_recompression,
         suspend_history: SuspendHistory::new(),
+        idle_marker,
         last_maintenance_at: Instant::now(),
     }));
 

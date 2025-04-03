@@ -14,16 +14,95 @@
 
 //! This module provides the interface for CONFIG_ZRAM_MEMORY_TRACKING feature.
 
+#[cfg(test)]
+mod tests;
+
+use std::error::Error;
+use std::marker::PhantomData;
 use std::time::Duration;
 
 use crate::os::MeminfoApi;
+use crate::time::BootTime;
+use crate::time::TimeApi;
 use crate::zram::SysfsZramApi;
 
-/// Sets idle duration in seconds to "/sys/block/zram0/idle".
+/// IdleMarker marks pages in zram for longer than a specified time as idle.
 ///
-/// Fractions of a second are truncated.
-pub fn set_zram_idle_time<Z: SysfsZramApi>(idle_age: Duration) -> std::io::Result<()> {
-    Z::set_idle(&idle_age.as_secs().to_string())
+/// libmmd provides [TrackedIdleMarker] and [UntrackedIdleMarker] for both system enabling
+/// CONFIG_ZRAM_MEMORY_TRACKING or CONFIG_ZRAM_TRACK_ENTRY_ACTIME and system disabling them.
+pub trait IdleMarker {
+    /// Ensures that all zram pages marked as idle are older than `idle_age`.
+    ///
+    /// This returns `true` if all zram pages marked as idle are older than `idle_age`.
+    ///
+    /// If some zram pages are not eligible for writeback/recompress may be marked as idle, this
+    /// returns `false`.
+    fn ensure_idle_pages_marked(&self, idle_age: Duration) -> Result<bool, Box<dyn Error>>;
+}
+
+/// [TrackedIdleMarker] marks idle pages by writing specified idle duration to
+/// "/sys/block/zram0/idle".
+///
+/// This requires CONFIG_ZRAM_MEMORY_TRACKING or CONFIG_ZRAM_TRACK_ENTRY_ACTIME kernel config is
+/// enabled.
+#[derive(Default, Debug)]
+pub struct TrackedIdleMarker<Z: SysfsZramApi> {
+    _phantom: PhantomData<Z>,
+}
+
+impl<Z: SysfsZramApi> TrackedIdleMarker<Z> {
+    /// Creates a new [TrackedIdleMarker].
+    pub fn new() -> Self {
+        Self { _phantom: PhantomData }
+    }
+}
+
+impl<Z: SysfsZramApi> IdleMarker for TrackedIdleMarker<Z> {
+    /// Sets idle duration in seconds to "/sys/block/zram0/idle".
+    ///
+    /// Fractions of a second are truncated.
+    fn ensure_idle_pages_marked(&self, idle_age: Duration) -> Result<bool, Box<dyn Error>> {
+        match Z::set_idle(&idle_age.as_secs().to_string()) {
+            Ok(()) => Ok(true),
+            Err(e) => Err(Box::new(e)),
+        }
+    }
+}
+
+/// [UntrackedIdleMarker] marks all pages as idle and waits until specified time has passed.
+///
+/// The wait is unblocking and ensure_idle_pages_marked() just returns [MarkIdleResult::NotReady].
+#[derive(Default, Debug)]
+pub struct UntrackedIdleMarker<T: TimeApi> {
+    last_marked_at: Option<BootTime>,
+    _phantom: PhantomData<T>,
+}
+
+impl<T: TimeApi> UntrackedIdleMarker<T> {
+    /// Creates a new [UntrackedIdleMarker].
+    pub fn new() -> Self {
+        Self { last_marked_at: None, _phantom: PhantomData }
+    }
+
+    /// Marks all pages as idle.
+    ///
+    /// [ensure_idle_pages_marked()] starts returning [MarkIdleResult::NotReady] until specified
+    /// time has passed.
+    pub fn refresh<Z: SysfsZramApi>(&mut self) -> std::io::Result<()> {
+        Z::set_idle("all")?;
+        self.last_marked_at = Some(T::get_boot_time());
+        Ok(())
+    }
+}
+
+impl<T: TimeApi> IdleMarker for UntrackedIdleMarker<T> {
+    fn ensure_idle_pages_marked(&self, idle_age: Duration) -> Result<bool, Box<dyn Error>> {
+        let Some(last_marked_at) = self.last_marked_at else {
+            return Err(Box::<dyn Error>::from("last_marked_at is not set"));
+        };
+        let now = T::get_boot_time();
+        Ok(now.saturating_duration_since(last_marked_at) >= idle_age)
+    }
 }
 
 /// This parses the content of "/proc/meminfo" and returns the number of "MemTotal" and
@@ -105,183 +184,4 @@ pub fn calculate_idle_time<M: MeminfoApi>(
         + (min_idle.as_secs() as f64);
 
     Ok(Duration::from_secs(seconds as u64))
-}
-
-#[cfg(test)]
-mod tests {
-    use mockall::predicate::*;
-
-    use super::*;
-    use crate::os::MockMeminfoApi;
-    use crate::os::MEMINFO_API_MTX;
-    use crate::zram::MockSysfsZramApi;
-    use crate::zram::ZRAM_API_MTX;
-
-    #[test]
-    fn test_set_zram_idle_time() {
-        let _m = ZRAM_API_MTX.lock();
-        let mock = MockSysfsZramApi::set_idle_context();
-        mock.expect().with(eq("3600")).returning(|_| Ok(()));
-
-        assert!(set_zram_idle_time::<MockSysfsZramApi>(Duration::from_secs(3600)).is_ok());
-    }
-
-    #[test]
-    fn test_set_zram_idle_time_in_seconds() {
-        let _m = ZRAM_API_MTX.lock();
-        let mock = MockSysfsZramApi::set_idle_context();
-        mock.expect().with(eq("3600")).returning(|_| Ok(()));
-
-        assert!(set_zram_idle_time::<MockSysfsZramApi>(Duration::from_millis(3600567)).is_ok());
-    }
-
-    #[test]
-    fn test_parse_meminfo() {
-        let content = "MemTotal:       123456789 kB
-MemFree:        12345 kB
-MemAvailable:   67890 kB
-    ";
-        assert_eq!(parse_meminfo(content).unwrap(), (123456789, 67890));
-    }
-
-    #[test]
-    fn test_parse_meminfo_invalid_format() {
-        // empty
-        assert!(parse_meminfo("").is_none());
-        // no number
-        let content = "MemTotal:
-MemFree:        12345 kB
-MemAvailable:   67890 kB
-    ";
-        assert!(parse_meminfo(content).is_none());
-        // no number
-        let content = "MemTotal:       kB
-MemFree:        12345 kB
-MemAvailable:   67890 kB
-    ";
-        assert!(parse_meminfo(content).is_none());
-        // total memory missing
-        let content = "MemFree:        12345 kB
-MemAvailable:   67890 kB
-    ";
-        assert!(parse_meminfo(content).is_none());
-        // available memory missing
-        let content = "MemTotal:       123456789 kB
-MemFree:        12345 kB
-    ";
-        assert!(parse_meminfo(content).is_none());
-    }
-
-    #[test]
-    fn test_calculate_idle_time() {
-        let _m = MEMINFO_API_MTX.lock();
-        let mock = MockMeminfoApi::read_meminfo_context();
-        let meminfo = "MemTotal: 8144296 kB
-    MemAvailable: 346452 kB";
-        mock.expect().returning(|| Ok(meminfo.to_string()));
-
-        assert_eq!(
-            calculate_idle_time::<MockMeminfoApi>(
-                Duration::from_secs(72000),
-                Duration::from_secs(90000)
-            )
-            .unwrap(),
-            Duration::from_secs(72150)
-        );
-    }
-
-    #[test]
-    fn test_calculate_idle_time_same_min_max() {
-        let _m = MEMINFO_API_MTX.lock();
-        let mock = MockMeminfoApi::read_meminfo_context();
-        let meminfo = "MemTotal: 8144296 kB
-    MemAvailable: 346452 kB";
-        mock.expect().returning(|| Ok(meminfo.to_string()));
-
-        assert_eq!(
-            calculate_idle_time::<MockMeminfoApi>(
-                Duration::from_secs(90000),
-                Duration::from_secs(90000)
-            )
-            .unwrap(),
-            Duration::from_secs(90000)
-        );
-    }
-
-    #[test]
-    fn test_calculate_idle_time_min_is_bigger_than_max() {
-        assert!(matches!(
-            calculate_idle_time::<MockMeminfoApi>(
-                Duration::from_secs(90000),
-                Duration::from_secs(72000)
-            ),
-            Err(CalculateError::InvalidMinAndMax)
-        ));
-    }
-
-    #[test]
-    fn test_calculate_idle_time_no_available() {
-        let _m = MEMINFO_API_MTX.lock();
-        let mock = MockMeminfoApi::read_meminfo_context();
-        let meminfo = "MemTotal: 8144296 kB
-    MemAvailable: 0 kB";
-        mock.expect().returning(|| Ok(meminfo.to_string()));
-
-        assert_eq!(
-            calculate_idle_time::<MockMeminfoApi>(
-                Duration::from_secs(72000),
-                Duration::from_secs(90000)
-            )
-            .unwrap(),
-            Duration::from_secs(72121)
-        );
-    }
-
-    #[test]
-    fn test_calculate_idle_time_meminfo_fail() {
-        let _m = MEMINFO_API_MTX.lock();
-        let mock = MockMeminfoApi::read_meminfo_context();
-        mock.expect().returning(|| Err(std::io::Error::other("error")));
-
-        assert!(matches!(
-            calculate_idle_time::<MockMeminfoApi>(
-                Duration::from_secs(72000),
-                Duration::from_secs(90000)
-            ),
-            Err(CalculateError::ReadMeminfo(_))
-        ));
-    }
-
-    #[test]
-    fn test_calculate_idle_time_invalid_meminfo() {
-        let _m = MEMINFO_API_MTX.lock();
-        let mock = MockMeminfoApi::read_meminfo_context();
-        let meminfo = "";
-        mock.expect().returning(|| Ok(meminfo.to_string()));
-
-        assert!(matches!(
-            calculate_idle_time::<MockMeminfoApi>(
-                Duration::from_secs(72000),
-                Duration::from_secs(90000)
-            ),
-            Err(CalculateError::InvalidMeminfo)
-        ));
-    }
-
-    #[test]
-    fn test_calculate_idle_time_zero_total_memory() {
-        let _m = MEMINFO_API_MTX.lock();
-        let mock = MockMeminfoApi::read_meminfo_context();
-        let meminfo = "MemTotal: 0 kB
-    MemAvailable: 346452 kB";
-        mock.expect().returning(|| Ok(meminfo.to_string()));
-
-        assert!(matches!(
-            calculate_idle_time::<MockMeminfoApi>(
-                Duration::from_secs(72000),
-                Duration::from_secs(90000)
-            ),
-            Err(CalculateError::InvalidMeminfo)
-        ));
-    }
 }
