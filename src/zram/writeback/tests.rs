@@ -785,7 +785,6 @@ fn mark_and_flush_pages_skip_next_by_daily_limit() {
 #[test]
 fn mark_and_flush_pages_fails_to_record_history_by_writeback_error() {
     let mock = MockContext::new();
-    mock.write_writeback_limit.expect().returning(|_| Ok(()));
     mock.set_idle.expect().returning(|_| Ok(()));
     mock.setup_default_meminfo();
     let params = Params { max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE, ..Default::default() };
@@ -798,9 +797,10 @@ fn mark_and_flush_pages_fails_to_record_history_by_writeback_error() {
     );
     let base_point = TimeApiImpl::get_boot_time();
 
-    // Load updated writeback_limit as the initial value.
+    mock.write_writeback_limit.expect().with(eq("100")).times(1).returning(|_| Ok(()));
     mock.read_writeback_limit.expect().times(1).returning(|| Ok("100\n".to_string()));
-    mock.writeback.expect().returning(|_| Err(std::io::Error::other("error")));
+    mock.read_writeback_limit.expect().times(1).returning(|| Ok("30\n".to_string()));
+    mock.writeback.expect().times(1).returning(|_| Err(std::io::Error::other("error")));
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
@@ -811,16 +811,18 @@ fn mark_and_flush_pages_fails_to_record_history_by_writeback_error() {
         .is_err());
 
     mock.write_writeback_limit.checkpoint();
-    mock.write_writeback_limit.expect().times(0);
-    assert!(matches!(
-        zram_writeback.mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
+    // 70 pages of previous writeback is discounted.
+    mock.write_writeback_limit.expect().with(eq("30")).times(1).returning(|_| Ok(()));
+    mock.read_writeback_limit.expect().returning(|| Ok("30\n".to_string()));
+    mock.writeback.expect().returning(|_| Ok(()));
+    zram_writeback
+        .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &stats,
             &suspend_history,
-            base_point.checked_add(params.backoff_duration).unwrap()
-        ),
-        Err(Error::Limit)
-    ));
+            base_point.checked_add(params.backoff_duration).unwrap(),
+        )
+        .unwrap();
 }
 
 #[test]
@@ -843,6 +845,48 @@ fn mark_and_flush_pages_fails_to_record_history_by_limit_load_error() {
     mock.read_writeback_limit.expect().times(1).returning(|| Ok("100\n".to_string()));
     // read writeback_limit fails just after writeback.
     mock.read_writeback_limit.expect().returning(|| Err(std::io::Error::other("error")));
+    assert!(zram_writeback
+        .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
+            &params,
+            &stats,
+            &suspend_history,
+            base_point
+        )
+        .is_ok());
+
+    mock.write_writeback_limit.checkpoint();
+    mock.write_writeback_limit.expect().times(0);
+    assert!(matches!(
+        zram_writeback.mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
+            &params,
+            &stats,
+            &suspend_history,
+            base_point.checked_add(params.backoff_duration).unwrap()
+        ),
+        Err(Error::Limit)
+    ));
+}
+
+#[test]
+fn mark_and_flush_pages_eio_due_consuming_writeback_limit() {
+    let mock = MockContext::new();
+    mock.write_writeback_limit.expect().returning(|_| Ok(()));
+    mock.set_idle.expect().returning(|_| Ok(()));
+    mock.setup_default_meminfo();
+    let params = Params { max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE, ..Default::default() };
+    let stats = default_stats(&params);
+    let suspend_history = SuspendHistory::new();
+    let mut zram_writeback = ZramWriteback::new_with_page_size(
+        DEFAULT_TOTAL_ZRAM_SIZE,
+        DEFAULT_ZRAM_WRITEBACK_SIZE,
+        DEFAULT_PAGE_SIZE,
+    );
+    let base_point = TimeApiImpl::get_boot_time();
+
+    mock.read_writeback_limit.expect().times(1).returning(|| Ok("100\n".to_string()));
+    mock.read_writeback_limit.expect().times(1).returning(|| Ok("0\n".to_string()));
+    mock.writeback.expect().returning(|_| Err(std::io::Error::from_raw_os_error(libc::EIO)));
+    // EIO with zero writeback limit is not considered as an error.
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
