@@ -38,7 +38,7 @@ const ZRAM_DEVICE_PATH: &str = "/dev/block/zram0";
 const PROC_SWAPS_PATH: &str = "/proc/swaps";
 
 /// [SetupApi] is the mockable interface for swap operations.
-#[cfg_attr(test, mockall::automock)]
+#[cfg_attr(any(test, feature = "test_utils"), mockall::automock)]
 pub trait SetupApi {
     /// Set up zram swap device, returning whether the command succeeded and its output.
     fn mkswap(device_path: &str) -> io::Result<std::process::Output>;
@@ -87,6 +87,14 @@ impl SetupApi for SetupApiImpl {
         )
     }
 }
+
+/// Mutex to synchronize tests using [MockSetupApi].
+///
+/// mockall for static functions requires synchronization.
+///
+/// https://docs.rs/mockall/latest/mockall/#static-methods
+#[cfg(any(test, feature = "test_utils"))]
+pub static SETUP_API_MTX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Whether or not zram is already set up on the device.
 pub fn is_zram_swap_activated<S: SetupApi>() -> io::Result<bool> {
