@@ -78,7 +78,7 @@ using below system properties:
     idle age will be used when this is the same as idle_min_seconds system
     property. Default = `90000` (25 hours).
 *   `mmd.zram.writeback.huge_enabled`: whether to enable HUGE page writeback.
-    Default = `false`.
+    Default = `true`.
 *   `mmd.zram.writeback.idle_enabled`: whether to enable IDLE page writeback.
     Default = `true`.
 *   `mmd.zram.writeback.huge_idle_enabled`: whether to enable HUGE_IDLE page
