@@ -23,7 +23,7 @@ use nix::unistd::SysconfVar;
 const MEMINFO_PATH: &str = "/proc/meminfo";
 
 /// [MeminfoApi] is a mockable interface for access to "/proc/meminfo".
-#[cfg_attr(test, mockall::automock)]
+#[cfg_attr(any(test, feature = "test_utils"), mockall::automock)]
 pub trait MeminfoApi {
     /// read "/proc/meminfo".
     fn read_meminfo() -> io::Result<String>;
@@ -43,7 +43,7 @@ impl MeminfoApi for MeminfoApiImpl {
 /// mockall for static functions requires synchronization.
 ///
 /// https://docs.rs/mockall/latest/mockall/#static-methods
-#[cfg(test)]
+#[cfg(any(test, feature = "test_utils"))]
 pub static MEMINFO_API_MTX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Returns the page size of the system.

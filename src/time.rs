@@ -28,7 +28,7 @@ use std::time::Duration;
 use nix::time::clock_gettime;
 
 /// [TimeApi] is the mockable interface of clock_gettime(3).
-#[cfg_attr(test, mockall::automock)]
+#[cfg_attr(any(test, feature = "test_utils"), mockall::automock)]
 pub trait TimeApi {
     /// Get the current monotonic time.
     fn get_monotonic_time() -> MonotonicTime;
@@ -58,7 +58,7 @@ impl TimeApi for TimeApiImpl {
 /// mockall for static functions requires synchronization.
 ///
 /// https://docs.rs/mockall/latest/mockall/#static-methods
-#[cfg(test)]
+#[cfg(any(test, feature = "test_utils"))]
 pub static TIME_API_MTX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The representation of monotonic time.

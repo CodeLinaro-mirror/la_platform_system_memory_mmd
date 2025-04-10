@@ -158,4 +158,5 @@ impl SysfsZramApi for SysfsZramApiImpl {
 /// mockall for static functions requires synchronization.
 ///
 /// https://docs.rs/mockall/latest/mockall/#static-methods
+#[cfg(any(test, feature = "test_utils"))]
 pub static ZRAM_API_MTX: std::sync::Mutex<()> = std::sync::Mutex::new(());
