@@ -123,7 +123,7 @@ impl Default for Params {
             max_idle: Duration::from_secs(25 * 3600),
             huge_idle: true,
             idle: true,
-            huge: false,
+            huge: true,
             // 5 MiB
             min_bytes: 5 << 20,
             // 300 MiB
