@@ -125,7 +125,7 @@ fn mark_and_flush_pages() {
     let mut seq = Sequence::new();
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
-    let params = Params::default();
+    let params = Params { huge_idle: true, idle: true, huge: true, ..Default::default() };
     let stats = default_stats(&params);
     let suspend_history = SuspendHistory::new();
     let mut zram_writeback =
@@ -193,7 +193,13 @@ fn mark_and_flush_pages_after_backoff() {
     mock.set_idle.expect().returning(|_| Ok(()));
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
-    let params = Params { backoff_duration: Duration::from_secs(100), ..Default::default() };
+    let params = Params {
+        huge_idle: true,
+        idle: true,
+        huge: true,
+        backoff_duration: Duration::from_secs(100),
+        ..Default::default()
+    };
     let stats = default_stats(&params);
     let suspend_history = SuspendHistory::new();
     let base_time = TimeApiImpl::get_boot_time();
@@ -235,6 +241,8 @@ fn mark_and_flush_pages_idle_time() {
     mock.read_meminfo.expect().returning(|| Ok(meminfo.to_string()));
     mock.setup_default_writeback_limit_read();
     let params = Params {
+        huge_idle: true,
+        idle: true,
         min_idle: Duration::from_secs(3600),
         max_idle: Duration::from_secs(4000),
         ..Default::default()
@@ -266,6 +274,8 @@ fn mark_and_flush_pages_idle_time_adjusted_by_suspend_duration() {
     mock.read_meminfo.expect().returning(|| Ok(meminfo.to_string()));
     mock.setup_default_writeback_limit_read();
     let params = Params {
+        huge_idle: true,
+        idle: true,
         min_idle: Duration::from_secs(3600),
         max_idle: Duration::from_secs(4000),
         ..Default::default()
@@ -349,7 +359,7 @@ fn mark_and_flush_pages_skip_huge_idle() {
     mock.set_idle.expect().returning(|_| Ok(()));
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
-    let params = Params { huge_idle: false, ..Default::default() };
+    let params = Params { huge_idle: false, idle: true, huge: true, ..Default::default() };
     let stats = default_stats(&params);
     let suspend_history = SuspendHistory::new();
     let mut zram_writeback =
@@ -376,7 +386,7 @@ fn mark_and_flush_pages_skip_idle() {
     mock.set_idle.expect().returning(|_| Ok(()));
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
-    let params = Params { idle: false, ..Default::default() };
+    let params = Params { huge_idle: true, idle: false, huge: true, ..Default::default() };
     let stats = default_stats(&params);
     let suspend_history = SuspendHistory::new();
     let mut zram_writeback =
@@ -403,7 +413,7 @@ fn mark_and_flush_pages_skip_huge() {
     mock.set_idle.expect().returning(|_| Ok(()));
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
-    let params = Params { huge: false, ..Default::default() };
+    let params = Params { huge_idle: true, idle: true, huge: false, ..Default::default() };
     let stats = default_stats(&params);
     let suspend_history = SuspendHistory::new();
     let mut zram_writeback =
@@ -598,6 +608,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit() {
     mock.set_idle.expect().returning(|_| Ok(()));
     mock.setup_default_meminfo();
     let params = Params {
+        huge_idle: true,
         max_bytes: 600 * DEFAULT_PAGE_SIZE,
         min_bytes: 10 * DEFAULT_PAGE_SIZE,
         max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE,
@@ -648,6 +659,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit_expired() {
     mock.set_idle.expect().returning(|_| Ok(()));
     mock.setup_default_meminfo();
     let params = Params {
+        huge_idle: true,
         max_bytes: 600 * DEFAULT_PAGE_SIZE,
         min_bytes: 10 * DEFAULT_PAGE_SIZE,
         max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE,
@@ -696,7 +708,7 @@ fn mark_and_flush_pages_skip_on_write_limit() {
     mock.write_writeback_limit.expect().returning(|_| Ok(()));
     mock.set_idle.expect().returning(|_| Ok(()));
     mock.setup_default_meminfo();
-    let params = Params::default();
+    let params = Params { huge_idle: true, idle: true, huge: true, ..Default::default() };
     let stats = default_stats(&params);
     let suspend_history = SuspendHistory::new();
     let mut zram_writeback = ZramWriteback::new_with_page_size(
@@ -730,7 +742,11 @@ fn mark_and_flush_pages_skip_next_by_daily_limit() {
     mock.write_writeback_limit.expect().returning(|_| Ok(()));
     mock.set_idle.expect().returning(|_| Ok(()));
     mock.setup_default_meminfo();
-    let params = Params { max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE, ..Default::default() };
+    let params = Params {
+        huge_idle: true,
+        max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE,
+        ..Default::default()
+    };
     let stats = default_stats(&params);
     let suspend_history = SuspendHistory::new();
     let mut zram_writeback = ZramWriteback::new_with_page_size(
@@ -787,7 +803,11 @@ fn mark_and_flush_pages_fails_to_record_history_by_writeback_error() {
     let mock = MockContext::new();
     mock.set_idle.expect().returning(|_| Ok(()));
     mock.setup_default_meminfo();
-    let params = Params { max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE, ..Default::default() };
+    let params = Params {
+        huge_idle: true,
+        max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE,
+        ..Default::default()
+    };
     let stats = default_stats(&params);
     let suspend_history = SuspendHistory::new();
     let mut zram_writeback = ZramWriteback::new_with_page_size(
@@ -832,7 +852,11 @@ fn mark_and_flush_pages_fails_to_record_history_by_limit_load_error() {
     mock.write_writeback_limit.expect().returning(|_| Ok(()));
     mock.set_idle.expect().returning(|_| Ok(()));
     mock.setup_default_meminfo();
-    let params = Params { max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE, ..Default::default() };
+    let params = Params {
+        huge_idle: true,
+        max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE,
+        ..Default::default()
+    };
     let stats = default_stats(&params);
     let suspend_history = SuspendHistory::new();
     let mut zram_writeback = ZramWriteback::new_with_page_size(
@@ -873,7 +897,11 @@ fn mark_and_flush_pages_eio_due_consuming_writeback_limit() {
     mock.write_writeback_limit.expect().returning(|_| Ok(()));
     mock.set_idle.expect().returning(|_| Ok(()));
     mock.setup_default_meminfo();
-    let params = Params { max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE, ..Default::default() };
+    let params = Params {
+        huge_idle: true,
+        max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE,
+        ..Default::default()
+    };
     let stats = default_stats(&params);
     let suspend_history = SuspendHistory::new();
     let mut zram_writeback = ZramWriteback::new_with_page_size(
@@ -916,6 +944,9 @@ fn mark_and_flush_pages_output_details() {
     mock.set_idle.expect().returning(|_| Ok(()));
     mock.setup_default_meminfo();
     let params = Params {
+        huge_idle: true,
+        idle: true,
+        huge: true,
         max_bytes: 600 * DEFAULT_PAGE_SIZE,
         min_bytes: 10 * DEFAULT_PAGE_SIZE,
         max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE,
