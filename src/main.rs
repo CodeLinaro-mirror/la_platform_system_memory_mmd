@@ -432,6 +432,8 @@ fn main() {
     }
 
     let _init_success = logger::init(
+        // TODO: b/376123745 - Update logging level to Info before releasing mmd to avoid logging
+        // spams.
         logger::Config::default().with_tag_on_device("mmd").with_max_level(LevelFilter::Trace),
     );
 
