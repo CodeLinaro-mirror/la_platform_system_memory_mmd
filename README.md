@@ -111,13 +111,31 @@ using below system properties:
 *   `mmd.zram.recompression.huge_idle_enabled`: whether to enable HUGE_IDLE page
     recompression. Default = `true`.
 
-#### Caveats
+### Zram idle pages tracking
 
 mmd ZRAM maintenance marks ZRAM pages as idle based on how long it has been
 since they were last accessed. This feature requires the
 `CONFIG_ZRAM_TRACK_ENTRY_ACTIME` or `CONFIG_ZRAM_MEMORY_TRACKING` kernel configs
-to be enabled. mmd ZRAM maintenance will be disabled if the kernel doesn't have
-any of the mentioned config enabled.
+to be enabled.
+
+If the kernel config is not enabled, mmd ZRAM maintenance falls back to a
+substitute logic to get idle zram pages.
+
+1.  Mark all zram pages as idle when mmd starts.
+2.  Skip next zram maintenances until required idle duration has passed.
+3.  Zram writeback/recompress idle pages. If there are remaining idle pages due
+    to writeback limit, mmd continues to writeback pages on the next zram
+    maintenance without marking pages as idle (i.e. without moving to step 4).
+4.  If all idle pages are written back, mark all zram pages as idle again and
+    move back to the step 2. If zram writeback is disabled, mmd marks all zram
+    pages as idle when zram recompression happens after the idle duration of
+    recompression.
+
+Note that idle duration of zram writeback and recompression is usually different
+and recompression is shorter. Some zram maintenances can just recompress idle
+pages and skip writeback until writeback idle duration has passed at the step 3.
+
+### Caveats
 
 mmd ZRAM maintenance is only guaranteed to work with the ZRAM device set up by
 `mmd --setup-zram`.
