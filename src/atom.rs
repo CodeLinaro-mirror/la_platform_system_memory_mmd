@@ -76,6 +76,7 @@ pub fn update_writeback_metrics(
         Err(ZramWritebackError::InvalidWritebackLimit) => WritebackResult::WritebackInvalidLimit,
         Err(ZramWritebackError::CalculateIdle(_)) => WritebackResult::WritebackCalculateIdleFail,
         Err(ZramWritebackError::MarkIdle(_)) => WritebackResult::WritebackMarkIdleFail,
+        Err(ZramWritebackError::TryMarkIdleAgain) => WritebackResult::WritebackTryMarkIdleAgain,
         Err(ZramWritebackError::Writeback(_)) => WritebackResult::WritebackTriggerFail,
         Err(ZramWritebackError::WritebackLimit(_)) => {
             WritebackResult::WritebackAccessWritebackLimitFail
@@ -115,6 +116,9 @@ pub fn update_recompress_metrics(
             RecompressionResult::RecompressionCalculateIdleFail
         }
         Err(ZramRecompressionError::MarkIdle(_)) => RecompressionResult::RecompressionMarkIdleFail,
+        Err(ZramRecompressionError::TryMarkIdleAgain) => {
+            RecompressionResult::RecompressionTryMarkIdleAgain
+        }
         Err(ZramRecompressionError::Recompress(_)) => RecompressionResult::RecompressionTriggerFail,
     };
 }
