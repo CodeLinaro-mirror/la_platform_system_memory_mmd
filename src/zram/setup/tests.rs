@@ -15,7 +15,6 @@
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::sync::LockResult;
-use std::sync::Mutex;
 use std::sync::MutexGuard;
 
 use mockall::predicate::*;
@@ -44,13 +43,6 @@ fn failure_command_output() -> std::process::Output {
         stdout: "".to_owned().into_bytes(),
     }
 }
-
-/// Mutex to synchronize tests using [MockSetupApi].
-///
-/// mockall for static functions requires synchronization.
-///
-/// https://docs.rs/mockall/latest/mockall/#static-methods
-pub static SETUP_API_MTX: Mutex<()> = Mutex::new(());
 
 struct MockContext<'a> {
     write_disksize: crate::zram::__mock_MockSysfsZramApi_SysfsZramApi::__write_disksize::Context,
