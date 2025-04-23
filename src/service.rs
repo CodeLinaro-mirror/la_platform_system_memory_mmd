@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#[cfg(test)]
+mod tests;
+
 use std::ops::DerefMut;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -22,16 +25,16 @@ use binder::Interface;
 use binder::Result as BinderResult;
 use log::error;
 use log::info;
+use mmd::os::MeminfoApi;
 use mmd::os::MeminfoApiImpl;
 use mmd::suspend_history::SuspendHistory;
 use mmd::time::TimeApi;
-use mmd::time::TimeApiImpl;
 use mmd::zram::idle::IdleMarker;
 use mmd::zram::recompression::Error as ZramRecompressionError;
 use mmd::zram::recompression::ZramRecompression;
 use mmd::zram::writeback::Error as ZramWritebackError;
 use mmd::zram::writeback::ZramWriteback;
-use mmd::zram::SysfsZramApiImpl;
+use mmd::zram::SysfsZramApi;
 use mmd_aidl_interface::aidl::android::os::IMmd::IMmd;
 use statslog_rust::zram_maintenance_executed::ZramMaintenanceExecuted;
 
@@ -46,19 +49,24 @@ use crate::ZramIdleMarker;
 use crate::DEFAULT_ZRAM_RECOMPRESSION_ENABLED;
 use crate::DEFAULT_ZRAM_WRITEBACK_ENABLED;
 
-pub struct MmdService {
-    ctx: Arc<Mutex<ZramContext>>,
+pub struct MmdService<Z: SysfsZramApi, T: TimeApi> {
+    ctx: Arc<Mutex<ZramContext<Z, T>>>,
 }
 
-impl MmdService {
-    pub fn new(ctx: Arc<Mutex<ZramContext>>) -> Self {
+impl<Z: SysfsZramApi, T: TimeApi> MmdService<Z, T> {
+    pub fn new(ctx: Arc<Mutex<ZramContext<Z, T>>>) -> Self {
         Self { ctx }
     }
 }
 
-impl Interface for MmdService {}
+impl<Z: SysfsZramApi + std::marker::Send + 'static, T: TimeApi + std::marker::Send + 'static>
+    Interface for MmdService<Z, T>
+{
+}
 
-impl IMmd for MmdService {
+impl<Z: SysfsZramApi + std::marker::Send + 'static, T: TimeApi + std::marker::Send + 'static> IMmd
+    for MmdService<Z, T>
+{
     fn doZramMaintenanceAsync(&self) -> BinderResult<()> {
         let mut atom = create_default_maintenance_atom();
         let mut ctx = self.ctx.lock().expect("mmd aborts on panics");
@@ -68,50 +76,17 @@ impl IMmd for MmdService {
             now.duration_since(ctx.last_maintenance_at).as_secs().try_into().unwrap_or(i64::MAX);
         ctx.last_maintenance_at = now;
 
-        let ZramContext {
-            zram_writeback, zram_recompression, suspend_history, idle_marker, ..
-        } = ctx.deref_mut();
-
-        let mut refresh_idle_pages = true;
-        let mut zram_maintenance_active = false;
-
-        // Execute writeback before recompression. Current kernel decompresses
-        // pages in zram before writing it back to disk.
-        if BoolProp::ZramWritebackEnabled.get(DEFAULT_ZRAM_WRITEBACK_ENABLED) {
-            if let Some(zram_writeback) = zram_writeback.as_mut() {
-                if !handle_zram_writeback(
-                    zram_writeback,
-                    suspend_history,
-                    idle_marker.as_idle_marker(),
-                    &mut atom,
-                ) {
-                    refresh_idle_pages = false;
-                }
-                zram_maintenance_active = true;
-            }
-        }
-
-        if BoolProp::ZramRecompressionEnabled.get(DEFAULT_ZRAM_RECOMPRESSION_ENABLED) {
-            if let Some(zram_recompression) = zram_recompression.as_mut() {
-                if !handle_zram_recompression(
-                    zram_recompression,
-                    suspend_history,
-                    idle_marker.as_idle_marker(),
-                    &mut atom,
-                ) {
-                    refresh_idle_pages = false;
-                }
-                zram_maintenance_active = true;
-            }
-        }
-
-        if refresh_idle_pages && zram_maintenance_active {
-            if let ZramIdleMarker::Untracked(marker) = idle_marker {
-                if let Err(e) = marker.refresh::<SysfsZramApiImpl>() {
-                    error!("failed to refresh untracked idle marker: {e:?}");
-                }
-            }
-        }
+        // Pass the loaded system properties here for the testability of
+        // `handle_zram_maintenance()`. Loading parameters may be useless if the zram maintenance
+        // context (i.e. ZramWriteback or ZramRecompression) is none. However it is rare when the
+        // feature system prop (i.e. BoolProp::ZramWritebackEnabled,
+        // BoolProp::ZramRecompressionEnabled) is enabled.
+        handle_zram_maintenance::<Z, MeminfoApiImpl, T>(
+            ctx.deref_mut(),
+            &mut atom,
+            &load_zram_writeback_params(),
+            &load_zram_recompression_params(),
+        );
 
         if let Err(e) = atom.stats_write() {
             error!("failed to submit ZramMaintenanceExecuted atom: {e:?}");
@@ -126,21 +101,77 @@ impl IMmd for MmdService {
     }
 }
 
+/// This function executes zram writeback and zram recompression if possible and update passed
+/// [ZramMaintenanceExecuted] with the results.
+///
+/// This handles any errors from zram writeback/recompression within this function and does not
+/// return anything.
+fn handle_zram_maintenance<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
+    ctx: &mut ZramContext<Z, T>,
+    atom: &mut ZramMaintenanceExecuted,
+    writeback_params: &Option<mmd::zram::writeback::Params>,
+    recompression_params: &Option<mmd::zram::recompression::Params>,
+) {
+    let ZramContext { zram_writeback, zram_recompression, suspend_history, idle_marker, .. } = ctx;
+
+    let mut refresh_idle_pages = true;
+    let mut zram_maintenance_active = false;
+
+    // Execute writeback before recompression. Current kernel decompresses
+    // pages in zram before writing it back to disk.
+    if let (Some(zram_writeback), Some(params)) =
+        (zram_writeback.as_mut(), writeback_params.as_ref())
+    {
+        if !handle_zram_writeback::<Z, M, T>(
+            zram_writeback,
+            params,
+            suspend_history,
+            idle_marker.as_idle_marker(),
+            atom,
+        ) {
+            refresh_idle_pages = false;
+        }
+        zram_maintenance_active = true;
+    }
+
+    if let (Some(zram_recompression), Some(params)) =
+        (zram_recompression.as_mut(), recompression_params.as_ref())
+    {
+        if !handle_zram_recompression::<Z, M, T>(
+            zram_recompression,
+            params,
+            suspend_history,
+            idle_marker.as_idle_marker(),
+            atom,
+        ) {
+            refresh_idle_pages = false;
+        }
+        zram_maintenance_active = true;
+    }
+
+    if refresh_idle_pages && zram_maintenance_active {
+        if let ZramIdleMarker::Untracked(marker) = idle_marker {
+            if let Err(e) = marker.refresh::<Z>() {
+                error!("failed to refresh untracked idle marker: {e:?}");
+            }
+        }
+    }
+}
+
 /// Return whether it is okay to refresh IdleMarker.
-fn handle_zram_recompression(
+fn handle_zram_recompression<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
     zram_recompression: &mut ZramRecompression,
+    params: &mmd::zram::recompression::Params,
     suspend_history: &SuspendHistory,
     idle_marker: &dyn IdleMarker,
     atom: &mut ZramMaintenanceExecuted,
 ) -> bool {
-    let params = load_zram_recompression_params();
-
     let start = Instant::now();
-    let result = zram_recompression.mark_and_recompress::<SysfsZramApiImpl, MeminfoApiImpl>(
-        &params,
+    let result = zram_recompression.mark_and_recompress::<Z, M>(
+        params,
         suspend_history,
         idle_marker,
-        TimeApiImpl::get_boot_time(),
+        T::get_boot_time(),
     );
     atom.recompress_latency_millis = start.elapsed().as_millis().try_into().unwrap_or(i64::MAX);
 
@@ -161,14 +192,14 @@ fn handle_zram_recompression(
 }
 
 /// Return whether it is okay to refresh IdleMarker.
-fn handle_zram_writeback(
+fn handle_zram_writeback<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
     zram_writeback: &mut ZramWriteback,
+    params: &mmd::zram::writeback::Params,
     suspend_history: &SuspendHistory,
     idle_marker: &dyn IdleMarker,
     atom: &mut ZramMaintenanceExecuted,
 ) -> bool {
-    let params = load_zram_writeback_params();
-    let stats = match load_zram_writeback_stats() {
+    let stats = match load_zram_writeback_stats::<Z>() {
         Ok(v) => v,
         Err(e) => {
             error!("failed to load zram writeback stats: {e:?}");
@@ -179,12 +210,12 @@ fn handle_zram_writeback(
     };
 
     let start = Instant::now();
-    let result = zram_writeback.mark_and_flush_pages::<SysfsZramApiImpl, MeminfoApiImpl>(
-        &params,
+    let result = zram_writeback.mark_and_flush_pages::<Z, M>(
+        params,
         &stats,
         suspend_history,
         idle_marker,
-        TimeApiImpl::get_boot_time(),
+        T::get_boot_time(),
     );
     atom.writeback_latency_millis = start.elapsed().as_millis().try_into().unwrap_or(i64::MAX);
 
@@ -222,7 +253,10 @@ fn handle_zram_writeback(
     }
 }
 
-fn load_zram_writeback_params() -> mmd::zram::writeback::Params {
+fn load_zram_writeback_params() -> Option<mmd::zram::writeback::Params> {
+    if !BoolProp::ZramWritebackEnabled.get(DEFAULT_ZRAM_WRITEBACK_ENABLED) {
+        return None;
+    }
     let mut params = mmd::zram::writeback::Params::default();
     params.backoff_duration = SecondsProp::ZramWritebackBackoff.get(params.backoff_duration);
     params.min_idle = SecondsProp::ZramWritebackMinIdle.get(params.min_idle);
@@ -233,21 +267,22 @@ fn load_zram_writeback_params() -> mmd::zram::writeback::Params {
     params.min_bytes = U64Prop::ZramWritebackMinBytes.get(params.min_bytes);
     params.max_bytes = U64Prop::ZramWritebackMaxBytes.get(params.max_bytes);
     params.max_bytes_per_day = U64Prop::ZramWritebackMaxBytesPerDay.get(params.max_bytes_per_day);
-    params
+    Some(params)
 }
 
-fn load_zram_writeback_stats() -> anyhow::Result<mmd::zram::writeback::Stats> {
-    let mm_stat =
-        mmd::zram::stats::ZramMmStat::load::<SysfsZramApiImpl>().context("load mm_stat")?;
-    let bd_stat =
-        mmd::zram::stats::ZramBdStat::load::<SysfsZramApiImpl>().context("load bd_stat")?;
+fn load_zram_writeback_stats<Z: SysfsZramApi>() -> anyhow::Result<mmd::zram::writeback::Stats> {
+    let mm_stat = mmd::zram::stats::ZramMmStat::load::<Z>().context("load mm_stat")?;
+    let bd_stat = mmd::zram::stats::ZramBdStat::load::<Z>().context("load bd_stat")?;
     Ok(mmd::zram::writeback::Stats {
         orig_data_size: mm_stat.orig_data_size,
         current_writeback_pages: bd_stat.bd_count_pages,
     })
 }
 
-fn load_zram_recompression_params() -> mmd::zram::recompression::Params {
+fn load_zram_recompression_params() -> Option<mmd::zram::recompression::Params> {
+    if !BoolProp::ZramRecompressionEnabled.get(DEFAULT_ZRAM_RECOMPRESSION_ENABLED) {
+        return None;
+    }
     let mut params = mmd::zram::recompression::Params::default();
     params.backoff_duration = SecondsProp::ZramRecompressionBackoff.get(params.backoff_duration);
     params.min_idle = SecondsProp::ZramRecompressionMinIdle.get(params.min_idle);
@@ -256,55 +291,5 @@ fn load_zram_recompression_params() -> mmd::zram::recompression::Params {
     params.idle = BoolProp::ZramRecompressionIdleEnabled.get(params.idle);
     params.huge = BoolProp::ZramRecompressionHugeEnabled.get(params.huge);
     params.threshold_bytes = U64Prop::ZramRecompressionThresholdBytes.get(params.threshold_bytes);
-    params
-}
-
-#[cfg(test)]
-mod tests {
-    use mmd::suspend_history::SuspendHistory;
-    use mmd::zram::idle::TrackedIdleMarker;
-    use mmd::zram::recompression::ZramRecompression;
-    use mmd::zram::writeback::ZramWriteback;
-
-    use super::*;
-
-    #[test]
-    fn test_is_zram_maintenance_supported() {
-        assert!(!MmdService::new(Arc::new(Mutex::new(ZramContext {
-            zram_writeback: None,
-            zram_recompression: None,
-            suspend_history: SuspendHistory::new(),
-            idle_marker: ZramIdleMarker::Tracked(TrackedIdleMarker::<SysfsZramApiImpl>::new()),
-            last_maintenance_at: Instant::now(),
-        })))
-        .isZramMaintenanceSupported()
-        .unwrap());
-        assert!(MmdService::new(Arc::new(Mutex::new(ZramContext {
-            zram_writeback: Some(ZramWriteback::new(1024 * 1024, 1024 * 1024)),
-            zram_recompression: None,
-            suspend_history: SuspendHistory::new(),
-            idle_marker: ZramIdleMarker::Tracked(TrackedIdleMarker::<SysfsZramApiImpl>::new()),
-            last_maintenance_at: Instant::now(),
-        })))
-        .isZramMaintenanceSupported()
-        .unwrap());
-        assert!(MmdService::new(Arc::new(Mutex::new(ZramContext {
-            zram_writeback: None,
-            zram_recompression: Some(ZramRecompression::new()),
-            suspend_history: SuspendHistory::new(),
-            idle_marker: ZramIdleMarker::Tracked(TrackedIdleMarker::<SysfsZramApiImpl>::new()),
-            last_maintenance_at: Instant::now(),
-        })))
-        .isZramMaintenanceSupported()
-        .unwrap());
-        assert!(MmdService::new(Arc::new(Mutex::new(ZramContext {
-            zram_writeback: Some(ZramWriteback::new(1024 * 1024, 1024 * 1024)),
-            zram_recompression: Some(ZramRecompression::new()),
-            suspend_history: SuspendHistory::new(),
-            idle_marker: ZramIdleMarker::Tracked(TrackedIdleMarker::<SysfsZramApiImpl>::new()),
-            last_maintenance_at: Instant::now(),
-        })))
-        .isZramMaintenanceSupported()
-        .unwrap());
-    }
+    Some(params)
 }
