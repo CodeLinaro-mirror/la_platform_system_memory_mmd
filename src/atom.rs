@@ -226,7 +226,7 @@ mod tests {
             }),
         );
 
-        assert!(matches!(atom.writeback_result, WritebackResult::WritebackSuccess));
+        assert_eq!(atom.writeback_result as i32, WritebackResult::WritebackSuccess as i32);
         assert_eq!(atom.writeback_huge_idle_pages, 1);
         assert_eq!(atom.writeback_idle_pages, 12345);
         assert_eq!(atom.writeback_huge_pages, i64::MAX);
@@ -259,21 +259,27 @@ mod tests {
     fn test_update_writeback_metrics_on_failure() {
         let mut atom = create_default_maintenance_atom();
         update_writeback_metrics(&mut atom, &Err(ZramWritebackError::BackoffTime));
-        assert!(matches!(atom.writeback_result, WritebackResult::WritebackBackoffTime));
+        assert_eq!(atom.writeback_result as i32, WritebackResult::WritebackBackoffTime as i32);
     }
 
     #[test]
     fn test_update_recompress_metrics_success() {
         let mut atom = create_default_maintenance_atom();
         update_recompress_metrics(&mut atom, &Ok(()));
-        assert!(matches!(atom.recompression_result, RecompressionResult::RecompressionSuccess));
+        assert_eq!(
+            atom.recompression_result as i32,
+            RecompressionResult::RecompressionSuccess as i32
+        );
     }
 
     #[test]
     fn test_update_recompress_metrics_on_failure() {
         let mut atom = create_default_maintenance_atom();
         update_recompress_metrics(&mut atom, &Err(ZramRecompressionError::BackoffTime));
-        assert!(matches!(atom.recompression_result, RecompressionResult::RecompressionBackoffTime));
+        assert_eq!(
+            atom.recompression_result as i32,
+            RecompressionResult::RecompressionBackoffTime as i32
+        );
     }
 
     #[test]
