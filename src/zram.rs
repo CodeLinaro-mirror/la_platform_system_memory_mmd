@@ -59,6 +59,8 @@ pub trait SysfsZramApi {
     /// Read "/sys/block/zram0/mm_stat".
     fn read_mm_stat() -> io::Result<String>;
 
+    /// Read "/sys/block/zram0/comp_algorithm"
+    fn read_comp_algorithm() -> io::Result<String>;
     /// Set compression algorithm.
     fn write_comp_algorithm(contents: &str) -> io::Result<()>;
 
@@ -146,6 +148,10 @@ impl SysfsZramApi for SysfsZramApiImpl {
 
     fn recompress(contents: &str) -> io::Result<()> {
         std::fs::write(ZRAM_RECOMPRESS_PATH, contents)
+    }
+
+    fn read_comp_algorithm() -> io::Result<String> {
+        std::fs::read_to_string(ZRAM_COMP_ALGORITHM_PATH)
     }
 
     fn write_comp_algorithm(contents: &str) -> io::Result<()> {

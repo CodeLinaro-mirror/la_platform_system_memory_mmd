@@ -21,8 +21,13 @@ use mockall::Sequence;
 use super::*;
 use crate::os::MockMeminfoApi;
 use crate::os::MEMINFO_API_MTX;
+use crate::time::BootTime;
+use crate::time::MockTimeApi;
 use crate::time::TimeApi;
 use crate::time::TimeApiImpl;
+use crate::time::TIME_API_MTX;
+use crate::zram::idle::TrackedIdleMarker;
+use crate::zram::idle::UntrackedIdleMarker;
 use crate::zram::MockSysfsZramApi;
 use crate::zram::ZRAM_API_MTX;
 
@@ -31,22 +36,27 @@ struct MockContext<'a> {
         crate::zram::__mock_MockSysfsZramApi_SysfsZramApi::__read_recomp_algorithm::Context,
     recompress: crate::zram::__mock_MockSysfsZramApi_SysfsZramApi::__recompress::Context,
     set_idle: crate::zram::__mock_MockSysfsZramApi_SysfsZramApi::__set_idle::Context,
+    get_boot_time: crate::time::__mock_MockTimeApi_TimeApi::__get_boot_time::Context,
     read_meminfo: crate::os::__mock_MockMeminfoApi_MeminfoApi::__read_meminfo::Context,
     // Lock will be released after mock contexts are dropped.
     _meminfo_lock: LockResult<MutexGuard<'a, ()>>,
+    _time_lock: LockResult<MutexGuard<'a, ()>>,
     _zram_lock: LockResult<MutexGuard<'a, ()>>,
 }
 
 impl MockContext<'_> {
     fn new() -> Self {
         let _zram_lock = ZRAM_API_MTX.lock();
+        let _time_lock = TIME_API_MTX.lock();
         let _meminfo_lock = MEMINFO_API_MTX.lock();
         Self {
             read_recomp_algorithm: MockSysfsZramApi::read_recomp_algorithm_context(),
             recompress: MockSysfsZramApi::recompress_context(),
             set_idle: MockSysfsZramApi::set_idle_context(),
+            get_boot_time: MockTimeApi::get_boot_time_context(),
             read_meminfo: MockMeminfoApi::read_meminfo_context(),
             _meminfo_lock,
+            _time_lock,
             _zram_lock,
         }
     }
@@ -105,6 +115,7 @@ fn mark_and_recompress() {
     mock.setup_default_meminfo();
     let params = Params { threshold_bytes: 0, ..Default::default() };
     let suspend_history = SuspendHistory::new();
+    let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
     let mut zram_recompression = ZramRecompression::new();
 
     mock.set_idle.expect().times(1).in_sequence(&mut seq).returning(|_| Ok(()));
@@ -132,6 +143,7 @@ fn mark_and_recompress() {
         .mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
+            &idle_marker,
             TimeApiImpl::get_boot_time()
         )
         .is_ok());
@@ -144,6 +156,7 @@ fn mark_and_recompress_with_threshold() {
     mock.setup_default_meminfo();
     let params = Params { threshold_bytes: 12345, ..Default::default() };
     let suspend_history = SuspendHistory::new();
+    let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
     let mut zram_recompression = ZramRecompression::new();
 
     mock.recompress
@@ -158,6 +171,7 @@ fn mark_and_recompress_with_threshold() {
         .mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
+            &idle_marker,
             TimeApiImpl::get_boot_time(),
         )
         .is_ok());
@@ -175,12 +189,14 @@ fn mark_and_recompress_before_backoff() {
         ..Default::default()
     };
     let suspend_history = SuspendHistory::new();
+    let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
     let base_time = TimeApiImpl::get_boot_time();
     let mut zram_recompression = ZramRecompression::new();
     assert!(zram_recompression
         .mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
+            &idle_marker,
             base_time,
         )
         .is_ok());
@@ -192,6 +208,7 @@ fn mark_and_recompress_before_backoff() {
         zram_recompression.mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
+            &idle_marker,
             base_time.checked_add(Duration::from_secs(99)).unwrap(),
         ),
         Err(Error::BackoffTime)
@@ -210,12 +227,14 @@ fn mark_and_recompress_after_backoff() {
         ..Default::default()
     };
     let suspend_history = SuspendHistory::new();
+    let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
     let base_time = TimeApiImpl::get_boot_time();
     let mut zram_recompression = ZramRecompression::new();
     assert!(zram_recompression
         .mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
+            &idle_marker,
             base_time,
         )
         .is_ok());
@@ -229,6 +248,7 @@ fn mark_and_recompress_after_backoff() {
         .mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
+            &idle_marker,
             base_time.checked_add(Duration::from_secs(100)).unwrap()
         )
         .is_ok());
@@ -248,6 +268,7 @@ fn mark_and_recompress_idle_time() {
         ..Default::default()
     };
     let suspend_history = SuspendHistory::new();
+    let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
     let mut zram_recompression = ZramRecompression::new();
 
     mock.set_idle.expect().with(eq("3747")).times(2).returning(|_| Ok(()));
@@ -256,7 +277,56 @@ fn mark_and_recompress_idle_time() {
         .mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
+            &idle_marker,
             TimeApiImpl::get_boot_time()
+        )
+        .is_ok());
+}
+
+#[test]
+fn mark_and_recompress_try_mark_idle_again() {
+    let mock = MockContext::new();
+    mock.recompress.expect().returning(|_| Ok(()));
+    let meminfo = "MemTotal: 10000 kB
+        MemAvailable: 8000 kB";
+    mock.read_meminfo.expect().returning(|| Ok(meminfo.to_string()));
+    let params = Params {
+        min_idle: Duration::from_secs(3600),
+        max_idle: Duration::from_secs(4000),
+        threshold_bytes: 0,
+        ..Default::default()
+    };
+    let suspend_history = SuspendHistory::new();
+    let mut idle_marker = UntrackedIdleMarker::<MockTimeApi>::new();
+    let mut zram_recompression = ZramRecompression::new();
+    const INITIAL_TIME: BootTime = BootTime::from_duration(Duration::from_secs(100));
+
+    mock.set_idle.expect().with(eq("all")).times(1).returning(|_| Ok(()));
+    mock.get_boot_time.expect().times(1).return_const(INITIAL_TIME);
+    idle_marker.refresh::<MockSysfsZramApi>().unwrap();
+
+    let time_before_threshold = INITIAL_TIME.checked_add(Duration::from_secs(3746)).unwrap();
+    mock.get_boot_time.expect().times(1).return_const(time_before_threshold);
+
+    assert!(matches!(
+        zram_recompression.mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
+            &params,
+            &suspend_history,
+            &idle_marker,
+            time_before_threshold
+        ),
+        Err(Error::TryMarkIdleAgain)
+    ));
+
+    let time_after_threshold = INITIAL_TIME.checked_add(Duration::from_secs(3747)).unwrap();
+    mock.get_boot_time.expect().times(2).return_const(time_after_threshold);
+
+    assert!(zram_recompression
+        .mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
+            &params,
+            &suspend_history,
+            &idle_marker,
+            time_after_threshold
         )
         .is_ok());
 }
@@ -275,6 +345,7 @@ fn mark_and_recompress_idle_time_adjusted_by_suspend_duration() {
         ..Default::default()
     };
     let mut suspend_history = SuspendHistory::new();
+    let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
     let boot_now = BootTime::from_duration(Duration::from_secs(12345));
     suspend_history.record_suspend_duration(Duration::from_secs(1000), boot_now, params.max_idle);
     let mut zram_recompression = ZramRecompression::new();
@@ -285,6 +356,7 @@ fn mark_and_recompress_idle_time_adjusted_by_suspend_duration() {
         .mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
+            &idle_marker,
             boot_now
         )
         .is_ok());
@@ -301,12 +373,14 @@ fn mark_and_recompress_calculate_idle_failure() {
         ..Default::default()
     };
     let suspend_history = SuspendHistory::new();
+    let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
     let mut zram_recompression = ZramRecompression::new();
 
     assert!(matches!(
         zram_recompression.mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
+            &idle_marker,
             TimeApiImpl::get_boot_time()
         ),
         Err(Error::CalculateIdle(_))
@@ -319,6 +393,7 @@ fn mark_and_recompress_mark_idle_failure() {
     mock.setup_default_meminfo();
     let params = Params { threshold_bytes: 0, ..Default::default() };
     let suspend_history = SuspendHistory::new();
+    let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
     let mut zram_recompression = ZramRecompression::new();
 
     mock.set_idle.expect().returning(|_| Err(std::io::Error::other("error")));
@@ -327,6 +402,7 @@ fn mark_and_recompress_mark_idle_failure() {
         zram_recompression.mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
+            &idle_marker,
             TimeApiImpl::get_boot_time()
         ),
         Err(Error::MarkIdle(_))
@@ -340,6 +416,7 @@ fn mark_and_recompress_skip_huge_idle() {
     mock.setup_default_meminfo();
     let params = Params { huge_idle: false, threshold_bytes: 0, ..Default::default() };
     let suspend_history = SuspendHistory::new();
+    let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
     let mut zram_recompression = ZramRecompression::new();
 
     mock.recompress.expect().with(eq("type=huge_idle")).times(0).returning(|_| Ok(()));
@@ -350,6 +427,7 @@ fn mark_and_recompress_skip_huge_idle() {
         .mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
+            &idle_marker,
             TimeApiImpl::get_boot_time()
         )
         .is_ok());
@@ -362,6 +440,7 @@ fn mark_and_recompress_skip_idle() {
     mock.setup_default_meminfo();
     let params = Params { idle: false, threshold_bytes: 0, ..Default::default() };
     let suspend_history = SuspendHistory::new();
+    let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
     let mut zram_recompression = ZramRecompression::new();
 
     mock.recompress.expect().with(eq("type=huge_idle")).times(1).returning(|_| Ok(()));
@@ -372,6 +451,7 @@ fn mark_and_recompress_skip_idle() {
         .mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
+            &idle_marker,
             TimeApiImpl::get_boot_time()
         )
         .is_ok());
@@ -384,6 +464,7 @@ fn mark_and_recompress_skip_huge() {
     mock.setup_default_meminfo();
     let params = Params { huge: false, threshold_bytes: 0, ..Default::default() };
     let suspend_history = SuspendHistory::new();
+    let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
     let mut zram_recompression = ZramRecompression::new();
 
     mock.recompress.expect().with(eq("type=huge_idle")).times(1).returning(|_| Ok(()));
@@ -394,6 +475,7 @@ fn mark_and_recompress_skip_huge() {
         .mark_and_recompress::<MockSysfsZramApi, MockMeminfoApi>(
             &params,
             &suspend_history,
+            &idle_marker,
             TimeApiImpl::get_boot_time()
         )
         .is_ok());

@@ -42,12 +42,16 @@ use mmd::size_spec::parse_size_spec;
 use mmd::suspend_history::SuspendHistory;
 use mmd::suspend_history::SuspendMonitor;
 use mmd::time::TimeApiImpl;
+use mmd::zram::idle::IdleMarker;
+use mmd::zram::idle::TrackedIdleMarker;
+use mmd::zram::idle::UntrackedIdleMarker;
 use mmd::zram::recompression::get_zram_recompression_status;
 use mmd::zram::recompression::ZramRecompression;
 use mmd::zram::recompression::ZramRecompressionStatus;
 use mmd::zram::setup::activate_zram;
 use mmd::zram::setup::create_zram_writeback_device;
 use mmd::zram::setup::enable_zram_writeback_limit;
+use mmd::zram::setup::get_supported_compression_algorithms;
 use mmd::zram::setup::is_zram_swap_activated;
 use mmd::zram::setup::SetupApiImpl;
 use mmd::zram::setup::WritebackDeviceSetupError;
@@ -77,10 +81,33 @@ use crate::properties::is_zram_enabled;
 use crate::properties::BoolProp;
 use crate::properties::StringProp;
 
+enum ZramIdleMarker {
+    /// When zram is built with idle tracking support via CONFIG_ZRAM_MEMORY_TRACKING or
+    /// CONFIG_ZRAM_TRACK_ENTRY_ACTIME, we will mark blocks as idle based on the calculations
+    /// performed by mmd.
+    Tracked(TrackedIdleMarker<SysfsZramApiImpl>),
+
+    /// If zram does not support tracking our only option for idle, writeback is periodically
+    /// marking all blocks in zram as idle. Any blocks remaining after another idle period will
+    /// be known to be at least the idle period in age. This approach has the limitation that
+    /// we can never writeback more frequently than the idle period.
+    Untracked(UntrackedIdleMarker<TimeApiImpl>),
+}
+
+impl ZramIdleMarker {
+    fn as_idle_marker(&self) -> &dyn IdleMarker {
+        match self {
+            ZramIdleMarker::Tracked(m) => m,
+            ZramIdleMarker::Untracked(m) => m,
+        }
+    }
+}
+
 struct ZramContext {
     zram_writeback: Option<ZramWriteback>,
     zram_recompression: Option<ZramRecompression>,
     suspend_history: SuspendHistory,
+    idle_marker: ZramIdleMarker,
     last_maintenance_at: Instant,
 }
 
@@ -325,6 +352,24 @@ fn setup_zram_recompression() -> Result<(), RecompressionError> {
 
     let recompression_algorithm =
         StringProp::ZramRecompressionAlgorithm.get(DEFAULT_ZRAM_RECOMPRESSION_ALGORITHM);
+    let supported_algorithms = get_supported_compression_algorithms::<SysfsZramApiImpl>()
+        .context("failed to get supported zram compression algorithms")
+        .map_err(|e| RecompressionError {
+            source: e,
+            // TODO: b/402163036 - Add ReadSupportedAlgorithms error code for recompression setup result.
+            reason: RecompressionSetupResult::RecompressionSetupUnspecified,
+        })?;
+    if !supported_algorithms.contains(&recompression_algorithm) {
+        return Err(RecompressionError {
+            source: anyhow!(
+                "zram recompression algorithm {recompression_algorithm} is not supported by the \
+                kernel, please use one of the following algorithms: {supported_algorithms:?}"
+            ),
+            // TODO: b/402163036 - Add InvalidInput error code for recompression setup result.
+            reason: RecompressionSetupResult::RecompressionSetupUnspecified,
+        });
+    }
+
     let recomp_algo_config = format!("algo={recompression_algorithm}");
     SysfsZramApiImpl::write_recomp_algorithm(&recomp_algo_config)
         .context(format!(
@@ -335,6 +380,47 @@ fn setup_zram_recompression() -> Result<(), RecompressionError> {
             reason: RecompressionSetupResult::RecompressionSetupSetRecompAlgorithmFail,
         })?;
 
+    Ok(())
+}
+
+#[derive(thiserror::Error)]
+#[error("{source}")]
+struct CompressionAlgoSetupError {
+    source: anyhow::Error,
+    reason: CompAlgorithmSetupResult,
+}
+
+impl std::fmt::Debug for CompressionAlgoSetupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{0:?}", self.source)
+    }
+}
+
+fn setup_zram_comp_algorithm(comp_algorithm: String) -> Result<(), CompressionAlgoSetupError> {
+    let supported_algorithms = get_supported_compression_algorithms::<SysfsZramApiImpl>()
+        .context("failed to get supported zram compression algorithms")
+        .map_err(|e| CompressionAlgoSetupError {
+            source: e,
+            // TODO: b/402163036 - Add ReadSupportedAlgorithms error code for compression algo setup
+            // result.
+            reason: CompAlgorithmSetupResult::CompAlgorithmSetupUnspecified,
+        })?;
+    if !supported_algorithms.contains(&comp_algorithm) {
+        return Err(CompressionAlgoSetupError {
+            source: anyhow!(
+                "zram compression algorithm {comp_algorithm} is not supported by the \
+                kernel, please use one of the following algorithms: {supported_algorithms:?}"
+            ),
+            // TODO: b/402163036 - Add InvalidInput error code for compression algo setup result.
+            reason: CompAlgorithmSetupResult::CompAlgorithmSetupUnspecified,
+        });
+    }
+    SysfsZramApiImpl::write_comp_algorithm(&comp_algorithm)
+        .context(format!("Failed to set up compression algorithm with config {comp_algorithm}"))
+        .map_err(|e| CompressionAlgoSetupError {
+            source: e,
+            reason: CompAlgorithmSetupResult::CompAlgorithmSetupFail,
+        })?;
     Ok(())
 }
 
@@ -396,17 +482,15 @@ fn setup_zram(zram_setup_atom: &mut ZramSetupExecuted) -> anyhow::Result<()> {
     )?;
     let comp_algorithm = StringProp::ZramCompAlgorithm.get("");
     if !comp_algorithm.is_empty() {
-        match SysfsZramApiImpl::write_comp_algorithm(&comp_algorithm) {
+        match setup_zram_comp_algorithm(comp_algorithm) {
             Ok(_) => {
                 zram_setup_atom.comp_algorithm_setup_result =
                     CompAlgorithmSetupResult::CompAlgorithmSetupSuccess;
             }
             Err(e) => {
-                // Continue to utilize zram with default algorithm if specifying algorithm fails
-                // (e.g. the algorithm is not supported by the kernel).
+                // Continue to utilize zram with default algorithm if specifying algorithm fails.
                 error!("failed to update zram comp algorithm: {e:?}");
-                zram_setup_atom.comp_algorithm_setup_result =
-                    CompAlgorithmSetupResult::CompAlgorithmSetupFail;
+                zram_setup_atom.comp_algorithm_setup_result = e.reason;
             }
         }
     }
@@ -463,7 +547,7 @@ fn main() {
         return;
     }
 
-    let mut zram_writeback = match load_zram_writeback_disk_size() {
+    let zram_writeback = match load_zram_writeback_disk_size() {
         Ok(Some(zram_writeback_disk_size)) => {
             info!("zram writeback is activated");
             match load_total_zram_size::<SysfsZramApiImpl>() {
@@ -486,7 +570,7 @@ fn main() {
         }
     };
 
-    let mut zram_recompression = match get_zram_recompression_status::<SysfsZramApiImpl>() {
+    let zram_recompression = match get_zram_recompression_status::<SysfsZramApiImpl>() {
         Ok(status) => {
             if status == ZramRecompressionStatus::Activated {
                 info!("zram recompression is activated");
@@ -502,21 +586,20 @@ fn main() {
         }
     };
 
+    let mut idle_marker = ZramIdleMarker::Tracked(TrackedIdleMarker::<SysfsZramApiImpl>::new());
     if zram_writeback.is_some() || zram_recompression.is_some() {
         match is_idle_aging_supported() {
             Ok(idle_aging_supported) => {
                 if !idle_aging_supported {
                     warn!(
-                        "mmd zram maintenance is disabled due to missing kernel config. mmd zram \
-                        maintenance requires either CONFIG_ZRAM_TRACK_ENTRY_ACTIME or \
-                        CONFIG_ZRAM_MEMORY_TRACKING kernel config enabled for tracking idle pages \
-                        based on last accessed time."
+                        "Neither CONFIG_ZRAM_MEMORY_TRACKING nor CONFIG_ZRAM_TRACK_ENTRY_ACTIME \
+                        kernel config is enabled. Fallback to untracked idle page marker."
                     );
-                    // TODO: b/396439110 - Implement some zram maintenance fallback logic to
-                    // support the case when idle aging is not supported by the kernel. Eg: only
-                    // handle huge pages.
-                    zram_writeback = None;
-                    zram_recompression = None;
+                    let mut marker = UntrackedIdleMarker::<TimeApiImpl>::new();
+                    if let Err(e) = marker.refresh::<SysfsZramApiImpl>() {
+                        error!("failed to refresh untracked idle page marker on start: {e:?}");
+                    }
+                    idle_marker = ZramIdleMarker::Untracked(marker);
                 }
             }
             Err(e) => {
@@ -526,12 +609,13 @@ fn main() {
                 );
             }
         }
-    };
+    }
 
     let ctx = Arc::new(Mutex::new(ZramContext {
         zram_writeback,
         zram_recompression,
         suspend_history: SuspendHistory::new(),
+        idle_marker,
         last_maintenance_at: Instant::now(),
     }));
 
