@@ -27,7 +27,7 @@ use crate::os::MeminfoApi;
 use crate::suspend_history::SuspendHistory;
 use crate::time::BootTime;
 use crate::zram::idle::calculate_idle_time;
-use crate::zram::idle::set_zram_idle_time;
+use crate::zram::idle::IdleMarker;
 use crate::zram::SysfsZramApi;
 
 /// Error from [ZramRecompression].
@@ -41,7 +41,10 @@ pub enum Error {
     CalculateIdle(#[from] crate::zram::idle::CalculateError),
     /// failure on setting zram idle
     #[error("set zram idle {0}")]
-    MarkIdle(std::io::Error),
+    MarkIdle(Box<dyn std::error::Error>),
+    /// you need to mark idle later again.
+    #[error("idle pages are not ready to mark yet")]
+    TryMarkIdleAgain,
     /// failure on writing to /sys/block/zram0/recompress
     #[error("recompress: {0}")]
     Recompress(std::io::Error),
@@ -136,6 +139,7 @@ impl ZramRecompression {
         &mut self,
         params: &Params,
         suspend_history: &SuspendHistory,
+        idle_marker: &dyn IdleMarker,
         now: BootTime,
     ) -> Result<()> {
         if let Some(last_at) = self.last_recompress_at {
@@ -145,13 +149,31 @@ impl ZramRecompression {
         }
 
         if params.huge_idle {
-            self.initiate_recompress::<Z, M>(params, Mode::HugeIdle, suspend_history, now)?;
+            self.initiate_recompress::<Z, M>(
+                params,
+                Mode::HugeIdle,
+                suspend_history,
+                idle_marker,
+                now,
+            )?;
         }
         if params.idle {
-            self.initiate_recompress::<Z, M>(params, Mode::Idle, suspend_history, now)?;
+            self.initiate_recompress::<Z, M>(
+                params,
+                Mode::Idle,
+                suspend_history,
+                idle_marker,
+                now,
+            )?;
         }
         if params.huge {
-            self.initiate_recompress::<Z, M>(params, Mode::Huge, suspend_history, now)?;
+            self.initiate_recompress::<Z, M>(
+                params,
+                Mode::Huge,
+                suspend_history,
+                idle_marker,
+                now,
+            )?;
         }
 
         Ok(())
@@ -162,6 +184,7 @@ impl ZramRecompression {
         params: &Params,
         mode: Mode,
         suspend_history: &SuspendHistory,
+        idle_marker: &dyn IdleMarker,
         now: BootTime,
     ) -> Result<()> {
         match mode {
@@ -171,7 +194,11 @@ impl ZramRecompression {
                 let idle_age = idle_age.saturating_add(
                     suspend_history.calculate_total_suspend_duration(idle_age, now),
                 );
-                set_zram_idle_time::<Z>(idle_age).map_err(Error::MarkIdle)?;
+                match idle_marker.ensure_idle_pages_marked(idle_age) {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(Error::TryMarkIdleAgain),
+                    Err(e) => Err(Error::MarkIdle(e)),
+                }?;
             }
             Mode::Huge => {}
         }
