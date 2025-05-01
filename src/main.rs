@@ -41,6 +41,7 @@ use mmd::os::get_page_size;
 use mmd::size_spec::parse_size_spec;
 use mmd::suspend_history::SuspendHistory;
 use mmd::suspend_history::SuspendMonitor;
+use mmd::time::TimeApi;
 use mmd::time::TimeApiImpl;
 use mmd::zram::idle::IdleMarker;
 use mmd::zram::idle::TrackedIdleMarker;
@@ -81,20 +82,20 @@ use crate::properties::is_zram_enabled;
 use crate::properties::BoolProp;
 use crate::properties::StringProp;
 
-enum ZramIdleMarker {
+enum ZramIdleMarker<Z: SysfsZramApi, T: TimeApi> {
     /// When zram is built with idle tracking support via CONFIG_ZRAM_MEMORY_TRACKING or
     /// CONFIG_ZRAM_TRACK_ENTRY_ACTIME, we will mark blocks as idle based on the calculations
     /// performed by mmd.
-    Tracked(TrackedIdleMarker<SysfsZramApiImpl>),
+    Tracked(TrackedIdleMarker<Z>),
 
     /// If zram does not support tracking our only option for idle, writeback is periodically
     /// marking all blocks in zram as idle. Any blocks remaining after another idle period will
     /// be known to be at least the idle period in age. This approach has the limitation that
     /// we can never writeback more frequently than the idle period.
-    Untracked(UntrackedIdleMarker<TimeApiImpl>),
+    Untracked(UntrackedIdleMarker<T>),
 }
 
-impl ZramIdleMarker {
+impl<Z: SysfsZramApi, T: TimeApi> ZramIdleMarker<Z, T> {
     fn as_idle_marker(&self) -> &dyn IdleMarker {
         match self {
             ZramIdleMarker::Tracked(m) => m,
@@ -103,11 +104,11 @@ impl ZramIdleMarker {
     }
 }
 
-struct ZramContext {
+struct ZramContext<Z: SysfsZramApi, T: TimeApi> {
     zram_writeback: Option<ZramWriteback>,
     zram_recompression: Option<ZramRecompression>,
     suspend_history: SuspendHistory,
-    idle_marker: ZramIdleMarker,
+    idle_marker: ZramIdleMarker<Z, T>,
     last_maintenance_at: Instant,
 }
 
