@@ -126,3 +126,30 @@ impl ZramBdStat {
         })
     }
 }
+
+/// Stats from /sys/block/zram0/io_stat
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ZramIoStat {
+    /// The number of failed read requests.
+    pub failed_reads: u64,
+    /// The number of failed write requests.
+    pub failed_writes: u64,
+    /// The number of non-page-aligned requests.
+    pub invalid_io: u64,
+    /// A page is freed by page reclaim.
+    pub notify_free: u64,
+}
+
+impl ZramIoStat {
+    /// Parse /sys/block/zram0/io_stat.
+    pub fn load<Z: SysfsZramApi>() -> Result<Self> {
+        let contents = Z::read_io_stat()?;
+        let mut values = contents.split_whitespace();
+        Ok(ZramIoStat {
+            failed_reads: parse_next(&mut values)?,
+            failed_writes: parse_next(&mut values)?,
+            invalid_io: parse_next(&mut values)?,
+            notify_free: parse_next(&mut values)?,
+        })
+    }
+}

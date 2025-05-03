@@ -19,12 +19,14 @@ use mmd::os::get_page_size;
 use mmd::zram::recompression::Error as ZramRecompressionError;
 use mmd::zram::setup::ZramActivationError;
 use mmd::zram::stats::ZramBdStat;
+use mmd::zram::stats::ZramIoStat;
 use mmd::zram::stats::ZramMmStat;
 use mmd::zram::writeback::Error as ZramWritebackError;
 use mmd::zram::writeback::WritebackDetails;
 use mmd::zram::SysfsZramApi;
 use mmd::zram::SysfsZramApiImpl;
 use statslog_rust::zram_bd_stat_mmd::ZramBdStatMmd;
+use statslog_rust::zram_io_stat_mmd::ZramIoStatMmd;
 use statslog_rust::zram_maintenance_executed::RecompressionResult;
 use statslog_rust::zram_maintenance_executed::WritebackResult;
 use statslog_rust::zram_maintenance_executed::ZramMaintenanceExecuted;
@@ -170,6 +172,27 @@ fn generate_zram_bd_stat_atom<Z: SysfsZramApi>() -> Result<ZramBdStatMmd, mmd::z
         bd_count_kb: u64_to_i64(stat.bd_count_pages.saturating_mul(kb_per_page)),
         bd_reads_kb: u64_to_i64(stat.bd_reads_pages.saturating_mul(kb_per_page)),
         bd_writes_kb: u64_to_i64(stat.bd_writes_pages.saturating_mul(kb_per_page)),
+    })
+}
+
+/// Reports ZramIoStatMmd atom.
+pub fn report_zram_io_stat() -> StatsPullResult {
+    match generate_zram_io_stat_atom::<SysfsZramApiImpl>() {
+        Ok(atom) => vec![Box::new(atom)],
+        Err(e) => {
+            error!("failed to load io stat atom: {:?}", e);
+            vec![]
+        }
+    }
+}
+
+fn generate_zram_io_stat_atom<Z: SysfsZramApi>() -> Result<ZramIoStatMmd, mmd::zram::stats::Error> {
+    let stat = ZramIoStat::load::<Z>()?;
+    Ok(ZramIoStatMmd {
+        failed_reads: u64_to_i64(stat.failed_reads),
+        failed_writes: u64_to_i64(stat.failed_writes),
+        invalid_io: u64_to_i64(stat.invalid_io),
+        notify_free: u64_to_i64(stat.notify_free),
     })
 }
 
