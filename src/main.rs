@@ -76,6 +76,7 @@ use statspull_rust::set_pull_atom_callback;
 
 use crate::atom::create_default_setup_atom;
 use crate::atom::report_zram_bd_stat;
+use crate::atom::report_zram_io_stat;
 use crate::atom::report_zram_mm_stat;
 use crate::atom::update_zram_setup_metrics;
 use crate::properties::is_zram_enabled;
@@ -660,6 +661,11 @@ fn main() {
             statslog_rust_header::Atoms::ZramBdStatMmd,
             None,
             report_zram_bd_stat,
+        );
+        set_pull_atom_callback(
+            statslog_rust_header::Atoms::ZramIoStatMmd,
+            None,
+            report_zram_io_stat,
         );
     }
 

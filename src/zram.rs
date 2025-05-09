@@ -41,6 +41,8 @@ const ZRAM_BD_STAT_PATH: &str = "/sys/block/zram0/bd_stat";
 const ZRAM_RECOMP_ALGORITHM_PATH: &str = "/sys/block/zram0/recomp_algorithm";
 const ZRAM_RECOMPRESS_PATH: &str = "/sys/block/zram0/recompress";
 
+const ZRAM_IO_STAT_PATH: &str = "/sys/block/zram0/io_stat";
+
 /// [SysfsZramApi] is a mockable interface for access to files under
 /// "/sys/block/zram0" which is system global.
 ///
@@ -88,6 +90,9 @@ pub trait SysfsZramApi {
     fn write_recomp_algorithm(contents: &str) -> io::Result<()>;
     /// Write contents to "/sys/block/zram0/recompress".
     fn recompress(contents: &str) -> io::Result<()>;
+
+    /// Read "/sys/block/zram0/io_stat".
+    fn read_io_stat() -> io::Result<String>;
 }
 
 /// The implementation of [SysfsZramApi].
@@ -156,6 +161,10 @@ impl SysfsZramApi for SysfsZramApiImpl {
 
     fn write_comp_algorithm(contents: &str) -> io::Result<()> {
         std::fs::write(ZRAM_COMP_ALGORITHM_PATH, contents)
+    }
+
+    fn read_io_stat() -> io::Result<String> {
+        std::fs::read_to_string(ZRAM_IO_STAT_PATH)
     }
 }
 

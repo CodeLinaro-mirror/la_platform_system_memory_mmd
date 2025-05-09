@@ -207,3 +207,43 @@ fn test_zram_bd_stat_invalid_value() {
 
     assert!(ZramBdStat::load::<MockSysfsZramApi>().is_err());
 }
+
+#[test]
+fn test_zram_io_stat_load() {
+    let _m = ZRAM_API_MTX.lock();
+    let mock = MockSysfsZramApi::read_io_stat_context();
+    mock.expect().returning(|| Ok("1 2 3 4".to_string()));
+
+    let stat = ZramIoStat::load::<MockSysfsZramApi>().unwrap();
+    assert_eq!(
+        stat,
+        ZramIoStat { failed_reads: 1, failed_writes: 2, invalid_io: 3, notify_free: 4 }
+    );
+}
+
+#[test]
+fn test_zram_io_stat_load_parse_error() {
+    let _m = ZRAM_API_MTX.lock();
+    let mock = MockSysfsZramApi::read_io_stat_context();
+    mock.expect().returning(|| Ok("1 2 3 four".to_string()));
+
+    assert!(matches!(ZramIoStat::load::<MockSysfsZramApi>(), Err(Error::Parse)));
+}
+
+#[test]
+fn test_zram_io_stat_load_too_few_fields() {
+    let _m = ZRAM_API_MTX.lock();
+    let mock = MockSysfsZramApi::read_io_stat_context();
+    mock.expect().returning(|| Ok("1 2 3".to_string())); // Missing notify_free
+
+    assert!(matches!(ZramIoStat::load::<MockSysfsZramApi>(), Err(Error::Parse)));
+}
+
+#[test]
+fn test_zram_io_stat_load_io_error() {
+    let _m = ZRAM_API_MTX.lock();
+    let mock = MockSysfsZramApi::read_io_stat_context();
+    mock.expect().returning(|| Err(std::io::Error::other("read error")));
+
+    assert!(matches!(ZramIoStat::load::<MockSysfsZramApi>(), Err(Error::Io(_))));
+}
