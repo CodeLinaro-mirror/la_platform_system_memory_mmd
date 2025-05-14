@@ -139,6 +139,9 @@ pub fn report_zram_mm_stat() -> StatsPullResult {
 fn generate_zram_mm_stat_atom<Z: SysfsZramApi>() -> Result<ZramMmStatMmd, mmd::zram::stats::Error> {
     let stat = ZramMmStat::load::<Z>()?;
     let kb_per_page = get_page_size() / KB;
+    let huge_pages_kb = stat.huge_pages.unwrap_or(0).saturating_mul(kb_per_page);
+    let huge_pages_since_kb = stat.huge_pages_since.unwrap_or(0).saturating_mul(kb_per_page);
+    let huge_pages_removed_since_kb = huge_pages_since_kb.saturating_sub(huge_pages_kb);
     Ok(ZramMmStatMmd {
         orig_data_kb: u64_to_i64(stat.orig_data_size / KB),
         compr_data_kb: u64_to_i64(stat.compr_data_size / KB),
@@ -147,10 +150,9 @@ fn generate_zram_mm_stat_atom<Z: SysfsZramApi>() -> Result<ZramMmStatMmd, mmd::z
         mem_used_max_kb: stat.mem_used_max / (KB as i64),
         same_pages_kb: u64_to_i64(stat.same_pages.saturating_mul(kb_per_page)),
         pages_compacted_kb: (stat.pages_compacted as i64).saturating_mul(kb_per_page as i64),
-        huge_pages_kb: u64_to_i64(stat.huge_pages.unwrap_or(0).saturating_mul(kb_per_page)),
-        huge_pages_since_kb: u64_to_i64(
-            stat.huge_pages_since.unwrap_or(0).saturating_mul(kb_per_page),
-        ),
+        huge_pages_kb: u64_to_i64(huge_pages_kb),
+        huge_pages_since_kb: u64_to_i64(huge_pages_since_kb),
+        huge_pages_removed_since_kb: u64_to_i64(huge_pages_removed_since_kb),
     })
 }
 
@@ -310,7 +312,7 @@ mod tests {
         let _m = ZRAM_API_MTX.lock();
         let mock = MockSysfsZramApi::read_mm_stat_context();
         mock.expect().returning(move || {
-            Ok(format!("123456 {} 1023 1024 1235 1 {} 12345 {}", u64::MAX, u32::MAX, u64::MAX))
+            Ok(format!("123456 {} 1023 1024 1235 1 {} 12345 23456", u64::MAX, u32::MAX))
         });
 
         let result = generate_zram_mm_stat_atom::<MockSysfsZramApi>();
@@ -326,7 +328,8 @@ mod tests {
         assert_eq!(atom.same_pages_kb, kb_per_page);
         assert_eq!(atom.pages_compacted_kb, u32::MAX as i64 * kb_per_page);
         assert_eq!(atom.huge_pages_kb, 12345 * kb_per_page);
-        assert_eq!(atom.huge_pages_since_kb, i64::MAX);
+        assert_eq!(atom.huge_pages_since_kb, 23456 * kb_per_page);
+        assert_eq!(atom.huge_pages_removed_since_kb, 11111 * kb_per_page);
     }
 
     #[test]
@@ -344,6 +347,7 @@ mod tests {
         assert_eq!(atom.pages_compacted_kb, 7 * kb_per_page);
         assert_eq!(atom.huge_pages_kb, 0);
         assert_eq!(atom.huge_pages_since_kb, 0);
+        assert_eq!(atom.huge_pages_removed_since_kb, 0);
     }
 
     #[test]
