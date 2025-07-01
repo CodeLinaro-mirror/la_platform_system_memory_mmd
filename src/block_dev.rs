@@ -101,8 +101,7 @@ fn get_block_device_name(file_path: &Path, sysfs_path: &str) -> Result<String> {
     let devnum =
         fs::metadata(file_path).map_err(BlockDeviceError::InputFileMetadata)?.dev() as libc::dev_t;
     // TODO: b/388993276 - Use nix::sys::stat::major|minor once they are configured to be built for Android.
-    // SAFETY: devnum should be valid because it's from file metadata.
-    let (major, minor) = unsafe { (libc::major(devnum), libc::minor(devnum)) };
+    let (major, minor) = (libc::major(devnum), libc::minor(devnum));
     debug!("{file_path:?} device numbers: {major}:{minor}");
     let device_path = std::fs::canonicalize(format!("{sysfs_path}/dev/block/{major}:{minor}"))?;
     Ok(device_path
@@ -207,8 +206,7 @@ mod tests {
                         let device_path = root.join(device_path.trim_start_matches("/"));
                         let devnum = fs::metadata(file_path).unwrap().dev() as libc::dev_t;
                         // TODO: b/388993276 - Use nix::sys::stat::major|minor once they are configured to be built for Android.
-                        // SAFETY: devnum should be valid because it's from file metadata.
-                        let (major, minor) = unsafe { (libc::major(devnum), libc::minor(devnum)) };
+                        let (major, minor) = (libc::major(devnum), libc::minor(devnum));
                         let link = root.join(format!("sys/dev/block/{major}:{minor}"));
                         fs::create_dir_all(link.parent().unwrap()).unwrap();
                         symlink(device_path, link).unwrap();
