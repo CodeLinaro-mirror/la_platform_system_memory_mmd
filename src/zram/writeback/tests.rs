@@ -1131,9 +1131,9 @@ fn mark_and_flush_pages_output_details() {
     );
     assert!(result.is_ok());
     let details = result.unwrap();
-    assert_eq!(details.limit_pages, 150);
-    assert_eq!(details.daily_limit_pages, 100);
-    assert_eq!(details.actual_limit_pages, 90);
+    assert_eq!(details.limit.as_ref().unwrap().pages, 150);
+    assert_eq!(details.limit.as_ref().unwrap().daily_pages, 100);
+    assert_eq!(details.limit.as_ref().unwrap().actual_pages, 90);
     assert_eq!(details.huge_idle.written_pages, 10);
     assert_eq!(details.idle.written_pages, 20);
     assert_eq!(details.huge.written_pages, 25);
