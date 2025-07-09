@@ -210,12 +210,14 @@ fn setup_zram_writeback() -> Result<u64, WritebackSetupError> {
         }
     };
 
-    enable_zram_writeback_limit::<SysfsZramApiImpl>()
-        .context("failed to enable zram writeback limit")
-        .map_err(|e| WritebackSetupError {
-            source: e,
-            reason: WritebackSetupResult::WritebackSetupWritebackLimitEnableFail,
-        })?;
+    if BoolProp::ZramWritebackLimitEnabled.get(true) {
+        enable_zram_writeback_limit::<SysfsZramApiImpl>()
+            .context("failed to enable zram writeback limit")
+            .map_err(|e| WritebackSetupError {
+                source: e,
+                reason: WritebackSetupResult::WritebackSetupWritebackLimitEnableFail,
+            })?;
+    }
 
     let backing_device_size_spec =
         StringProp::ZramWritebackDeviceSize.get(&DEFAULT_WRITEBACK_DEVICE_SIZE);

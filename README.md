@@ -89,6 +89,8 @@ using below system properties:
     Default = `314572800` (300 MiB).
 *   `mmd.zram.writeback.max_bytes_per_day`: maximum bytes to write back in 1
     day. Default = `1073741824` (1 GiB).
+*   `mmd.zram.writeback.limit.enabled`: whether to enable the ZRAM writeback limit.
+    Default = `true`.
 
 **mmd ZRAM recompression policy:**
 
