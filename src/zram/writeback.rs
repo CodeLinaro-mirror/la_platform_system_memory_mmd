@@ -30,6 +30,7 @@ use crate::suspend_history::SuspendHistory;
 use crate::time::BootTime;
 use crate::zram::idle::calculate_idle_time;
 use crate::zram::idle::IdleMarker;
+use crate::zram::stats::ZramBdStat;
 use crate::zram::writeback::history::ZramWritebackHistory;
 use crate::zram::SysfsZramApi;
 
@@ -60,6 +61,9 @@ pub enum Error {
     /// failure on access to /sys/block/zram0/writeback_limit
     #[error("writeback_limit: {0}")]
     WritebackLimit(std::io::Error),
+    /// failure loading zram stats from sysfs
+    #[error("failed loading zram stats: {0}")]
+    LoadStatsError(crate::zram::stats::Error),
 }
 
 type Result<T> = std::result::Result<T, Error>;
@@ -95,6 +99,8 @@ pub fn get_zram_writeback_status<Z: SysfsZramApi>() -> std::io::Result<ZramWrite
 
 /// The parameters for zram writeback.
 pub struct Params {
+    /// Whether zram writeback limit is enabled or not.
+    pub limit_enabled: bool,
     /// The backoff time since last writeback.
     pub backoff_duration: Duration,
     /// The minimum idle duration to writeback. This is used for [calculate_idle_time].
@@ -118,6 +124,7 @@ pub struct Params {
 impl Default for Params {
     fn default() -> Self {
         Self {
+            limit_enabled: true,
             // 10 minutes
             backoff_duration: Duration::from_secs(600),
             // 20 hours
@@ -146,6 +153,21 @@ pub struct Stats {
     pub current_writeback_pages: u64,
 }
 
+/// The detailed of the writeback limit applied to a zram writeback attempt.
+#[derive(Debug)]
+pub struct WritebackLimitDetails {
+    /// Calculated writeback limit pages.
+    pub pages: u64,
+    /// Writeback daily limit pages. This is calculated from the total written
+    /// back page per day.
+    pub daily_pages: u64,
+    /// The content of /sys/block/zram0/writeback_limit just before starting
+    /// zram writeback. This is usually equals to the smaller of limit_pages and
+    /// daily_limit_pages unless kernel tweaks the updated writeback_limit
+    /// value.
+    pub actual_pages: u64,
+}
+
 /// The detailed results of a zram writeback attempt.
 #[derive(Debug, Default)]
 pub struct WritebackDetails {
@@ -155,16 +177,8 @@ pub struct WritebackDetails {
     pub idle: WritebackModeDetails,
     /// WritebackModeDetails for huge pages.
     pub huge: WritebackModeDetails,
-    /// Calculated writeback limit pages.
-    pub limit_pages: u64,
-    /// Writeback daily limit pages. This is calculated from the total written
-    /// back page per day.
-    pub daily_limit_pages: u64,
-    /// The content of /sys/block/zram0/writeback_limit just before starting
-    /// zram writeback. This is usually equals to the smaller of limit_pages and
-    /// daily_limit_pages unless kernel tweaks the updated writeback_limit
-    /// value.
-    pub actual_limit_pages: u64,
+    /// Information about the attempt's writeback limit.
+    pub limit: Option<WritebackLimitDetails>,
 }
 
 /// The detailed results of a zram writeback attempt per zram page type (i.e.
@@ -235,23 +249,33 @@ impl ZramWriteback {
             }
         }
 
-        self.history.cleanup(now);
-        let daily_limit_pages =
-            self.history.calculate_daily_limit(params.max_bytes_per_day / self.page_size, now);
-        let limit_pages = self.calculate_writeback_limit(params, stats);
-        let mut details = WritebackDetails { limit_pages, daily_limit_pages, ..Default::default() };
+        let mut details = WritebackDetails::default();
+        let mut writeback_limit = if params.limit_enabled {
+            self.history.cleanup(now);
+            let daily_limit_pages =
+                self.history.calculate_daily_limit(params.max_bytes_per_day / self.page_size, now);
+            let limit_pages = self.calculate_writeback_limit(params, stats);
 
-        let limit_pages = std::cmp::min(limit_pages, daily_limit_pages);
-        if limit_pages == 0 {
-            return Err(Error::Limit);
-        }
-        Z::write_writeback_limit(&limit_pages.to_string()).map_err(Error::WritebackLimit)?;
-        let mut writeback_limit = load_current_writeback_limit::<Z>()?;
-        details.actual_limit_pages = writeback_limit;
+            let applied_limit_pages = std::cmp::min(limit_pages, daily_limit_pages);
+            if applied_limit_pages == 0 {
+                return Err(Error::Limit);
+            }
+            Z::write_writeback_limit(&applied_limit_pages.to_string())
+                .map_err(Error::WritebackLimit)?;
+            let writeback_limit = load_current_writeback_limit::<Z>()?;
 
-        if params.huge_idle && writeback_limit > 0 {
+            details.limit = Some(WritebackLimitDetails {
+                pages: limit_pages,
+                daily_pages: daily_limit_pages,
+                actual_pages: writeback_limit,
+            });
+            Some(writeback_limit)
+        } else {
+            None
+        };
+
+        if params.huge_idle && writeback_limit.map_or(true, |limit| limit > 0) {
             writeback_limit = self.writeback::<Z, M>(
-                writeback_limit,
                 params,
                 Mode::HugeIdle,
                 suspend_history,
@@ -260,9 +284,8 @@ impl ZramWriteback {
                 now,
             )?;
         }
-        if params.idle && writeback_limit > 0 {
+        if params.idle && writeback_limit.map_or(true, |limit| limit > 0) {
             writeback_limit = self.writeback::<Z, M>(
-                writeback_limit,
                 params,
                 Mode::Idle,
                 suspend_history,
@@ -271,9 +294,8 @@ impl ZramWriteback {
                 now,
             )?;
         }
-        if params.huge && writeback_limit > 0 {
+        if params.huge && writeback_limit.map_or(true, |limit| limit > 0) {
             self.writeback::<Z, M>(
-                writeback_limit,
                 params,
                 Mode::Huge,
                 suspend_history,
@@ -318,14 +340,13 @@ impl ZramWriteback {
     #[allow(clippy::too_many_arguments)]
     fn writeback<Z: SysfsZramApi, M: MeminfoApi>(
         &mut self,
-        writeback_limit: u64,
         params: &Params,
         mode: Mode,
         suspend_history: &SuspendHistory,
         idle_marker: &dyn IdleMarker,
         details: &mut WritebackModeDetails,
         now: BootTime,
-    ) -> Result<u64> {
+    ) -> Result<Option<u64>> {
         match mode {
             Mode::HugeIdle | Mode::Idle => {
                 let idle_age = calculate_idle_time::<M>(params.min_idle, params.max_idle)?;
@@ -348,22 +369,28 @@ impl ZramWriteback {
             Mode::Huge => "huge",
         };
 
+        let before = ZramBdStat::load::<Z>().map_err(Error::LoadStatsError)?;
         let result = Z::writeback(mode);
+        let after = ZramBdStat::load::<Z>().map_err(Error::LoadStatsError)?;
 
-        // If reading writeback_limit fails, we assume that all writeback_limit was consumed
-        // conservatively.
-        let current_writeback_limit = load_current_writeback_limit::<Z>().unwrap_or(0);
-        let pages_written = writeback_limit.saturating_sub(current_writeback_limit);
-        self.history.record(pages_written, now);
-        details.written_pages = pages_written;
+        details.written_pages = after.bd_writes_pages - before.bd_writes_pages;
+        self.history.record(details.written_pages, now);
+
+        let current_writeback_limit = if params.limit_enabled {
+            // If reading writeback_limit fails, we assume that all writeback_limit was consumed
+            // conservatively.
+            Some(load_current_writeback_limit::<Z>().unwrap_or(0))
+        } else {
+            None
+        };
 
         if let Err(e) = result {
-            // When zram writeback reaches the writeback_limit, kernel stop writing back and returns
-            // EIO. EIO with zero writeback_limit is not an error.
-            let is_writeback_limit_reached =
-                e.raw_os_error() == Some(libc::EIO) && current_writeback_limit == 0;
-            if !is_writeback_limit_reached {
-                return Err(Error::Writeback(e));
+            // If zram writeback reaches writeback_limit, the kernel will return EIO. If
+            // the backing device fills up, the kernel returns ENOSPC. These aren't real
+            // errors, so don't propagate them.
+            match (e.raw_os_error(), current_writeback_limit) {
+                (Some(libc::EIO), Some(0)) | (Some(libc::ENOSPC), _) => (),
+                _ => return Err(Error::Writeback(e)),
             }
         }
 
