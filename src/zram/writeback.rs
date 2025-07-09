@@ -30,6 +30,7 @@ use crate::suspend_history::SuspendHistory;
 use crate::time::BootTime;
 use crate::zram::idle::calculate_idle_time;
 use crate::zram::idle::IdleMarker;
+use crate::zram::stats::ZramBdStat;
 use crate::zram::writeback::history::ZramWritebackHistory;
 use crate::zram::SysfsZramApi;
 
@@ -60,6 +61,9 @@ pub enum Error {
     /// failure on access to /sys/block/zram0/writeback_limit
     #[error("writeback_limit: {0}")]
     WritebackLimit(std::io::Error),
+    /// failure loading zram stats from sysfs
+    #[error("failed loading zram stats: {0}")]
+    LoadStatsError(crate::zram::stats::Error),
 }
 
 type Result<T> = std::result::Result<T, Error>;
@@ -251,7 +255,6 @@ impl ZramWriteback {
 
         if params.huge_idle && writeback_limit > 0 {
             writeback_limit = self.writeback::<Z, M>(
-                writeback_limit,
                 params,
                 Mode::HugeIdle,
                 suspend_history,
@@ -262,7 +265,6 @@ impl ZramWriteback {
         }
         if params.idle && writeback_limit > 0 {
             writeback_limit = self.writeback::<Z, M>(
-                writeback_limit,
                 params,
                 Mode::Idle,
                 suspend_history,
@@ -273,7 +275,6 @@ impl ZramWriteback {
         }
         if params.huge && writeback_limit > 0 {
             self.writeback::<Z, M>(
-                writeback_limit,
                 params,
                 Mode::Huge,
                 suspend_history,
@@ -318,7 +319,6 @@ impl ZramWriteback {
     #[allow(clippy::too_many_arguments)]
     fn writeback<Z: SysfsZramApi, M: MeminfoApi>(
         &mut self,
-        writeback_limit: u64,
         params: &Params,
         mode: Mode,
         suspend_history: &SuspendHistory,
@@ -348,14 +348,16 @@ impl ZramWriteback {
             Mode::Huge => "huge",
         };
 
+        let before = ZramBdStat::load::<Z>().map_err(Error::LoadStatsError)?;
         let result = Z::writeback(mode);
+        let after = ZramBdStat::load::<Z>().map_err(Error::LoadStatsError)?;
+
+        details.written_pages = after.bd_writes_pages - before.bd_writes_pages;
+        self.history.record(details.written_pages, now);
 
         // If reading writeback_limit fails, we assume that all writeback_limit was consumed
         // conservatively.
         let current_writeback_limit = load_current_writeback_limit::<Z>().unwrap_or(0);
-        let pages_written = writeback_limit.saturating_sub(current_writeback_limit);
-        self.history.record(pages_written, now);
-        details.written_pages = pages_written;
 
         if let Err(e) = result {
             // When zram writeback reaches the writeback_limit, kernel stop writing back and returns

@@ -80,9 +80,13 @@ impl MockContext<'_> {
     }
 
     fn setup_zram_maintenance(&self) {
+        self.setup_zram_maintenance_no_bd_stat();
+        self.setup_default_bd_stat();
+    }
+
+    fn setup_zram_maintenance_no_bd_stat(&self) {
         self.setup_default_meminfo();
         self.setup_default_mm_stat();
-        self.setup_default_bd_stat();
         self.write_writeback_limit.expect().returning(|_| Ok(()));
         self.writeback.expect().returning(|_| Ok(()));
         self.recompress.expect().returning(|_| Ok(()));
@@ -156,11 +160,15 @@ fn handle_zram_maintenance_success() {
     let recompression_params = Some(mmd::zram::recompression::Params::default());
 
     let mock = MockContext::new();
-    mock.setup_zram_maintenance();
+    mock.setup_zram_maintenance_no_bd_stat();
     mock.set_idle.expect().returning(|_| Ok(()));
+    mock.read_bd_stat.expect().times(2).returning(|| Ok("0 0 0".to_string()));
     mock.read_writeback_limit.expect().times(1).returning(|| Ok("100\n".to_string()));
+    mock.read_bd_stat.expect().times(2).returning(|| Ok("1 0 1".to_string()));
     mock.read_writeback_limit.expect().times(1).returning(|| Ok("99\n".to_string()));
+    mock.read_bd_stat.expect().times(2).returning(|| Ok("3 0 3".to_string()));
     mock.read_writeback_limit.expect().times(1).returning(|| Ok("97\n".to_string()));
+    mock.read_bd_stat.expect().times(1).returning(|| Ok("8 0 8".to_string()));
     mock.read_writeback_limit.expect().times(1).returning(|| Ok("92\n".to_string()));
 
     handle_zram_maintenance::<_, MockMeminfoApi, _>(
@@ -226,13 +234,17 @@ fn handle_zram_maintenance_untracked_marker() {
 
     {
         let mock = MockContext::new();
-        mock.setup_zram_maintenance();
+        mock.setup_zram_maintenance_no_bd_stat();
         mock.get_boot_time
             .expect()
             .return_const(INITIAL_TIME.checked_add(Duration::from_secs(4000)).unwrap());
+        mock.read_bd_stat.expect().times(2).returning(|| Ok("0 0 0".to_string()));
         mock.read_writeback_limit.expect().times(1).returning(|| Ok("100\n".to_string()));
+        mock.read_bd_stat.expect().times(2).returning(|| Ok("1 0 1".to_string()));
         mock.read_writeback_limit.expect().times(1).returning(|| Ok("99\n".to_string()));
+        mock.read_bd_stat.expect().times(2).returning(|| Ok("3 0 3".to_string()));
         mock.read_writeback_limit.expect().times(1).returning(|| Ok("97\n".to_string()));
+        mock.read_bd_stat.expect().times(1).returning(|| Ok("8 0 8".to_string()));
         mock.read_writeback_limit.expect().times(1).returning(|| Ok("92\n".to_string()));
         // Refresh idle marker again.
         mock.set_idle.expect().with(eq("all")).times(1).returning(|_| Ok(()));
@@ -303,14 +315,17 @@ fn handle_zram_maintenance_untracked_marker_remaining_idle_page() {
 
     {
         let mock = MockContext::new();
-        mock.setup_zram_maintenance();
+        mock.setup_zram_maintenance_no_bd_stat();
         initialize_untracked_idle_marker(&mut ctx.idle_marker, &mock);
 
         mock.get_boot_time
             .expect()
             .return_const(INITIAL_TIME.checked_add(Duration::from_secs(4000)).unwrap());
+        mock.read_bd_stat.expect().times(2).returning(|| Ok("0 0 0".to_string()));
         mock.read_writeback_limit.expect().times(1).returning(|| Ok("100\n".to_string()));
+        mock.read_bd_stat.expect().times(2).returning(|| Ok("30 0 30".to_string()));
         mock.read_writeback_limit.expect().times(1).returning(|| Ok("70\n".to_string()));
+        mock.read_bd_stat.expect().times(1).returning(|| Ok("100 0 100".to_string()));
         mock.read_writeback_limit.expect().times(1).returning(|| Ok("0\n".to_string()));
         // Skip huge page writeback if writeback_limit becomes 0 before huge page writeback.
         // Do not refresh idle marker if idle page remains for writeback.
@@ -335,14 +350,17 @@ fn handle_zram_maintenance_untracked_marker_remaining_idle_page() {
     {
         // Zram maintenance again should continue writeback.
         let mock = MockContext::new();
-        mock.setup_zram_maintenance();
+        mock.setup_zram_maintenance_no_bd_stat();
         // + 1000 seconds to avoid backoff duration failure
         mock.get_boot_time
             .expect()
             .return_const(INITIAL_TIME.checked_add(Duration::from_secs(5000)).unwrap());
+        mock.read_bd_stat.expect().times(4).returning(|| Ok("0 0 0".to_string()));
         mock.read_writeback_limit.expect().times(1).returning(|| Ok("100\n".to_string()));
         mock.read_writeback_limit.expect().times(1).returning(|| Ok("100\n".to_string()));
+        mock.read_bd_stat.expect().times(2).returning(|| Ok("40 0 40".to_string()));
         mock.read_writeback_limit.expect().times(1).returning(|| Ok("60\n".to_string()));
+        mock.read_bd_stat.expect().times(1).returning(|| Ok("100 0 100".to_string()));
         mock.read_writeback_limit.expect().times(1).returning(|| Ok("0\n".to_string()));
         // Refresh idle marker again when huge page writeback starts.
         mock.set_idle.expect().with(eq("all")).times(1).returning(|_| Ok(()));
@@ -404,13 +422,15 @@ fn handle_zram_maintenance_untracked_marker_writeback_only() {
     let recompression_params = None;
     {
         let mock = MockContext::new();
-        mock.setup_zram_maintenance();
+        mock.setup_zram_maintenance_no_bd_stat();
         initialize_untracked_idle_marker(&mut ctx.idle_marker, &mock);
 
         mock.get_boot_time
             .expect()
             .return_const(INITIAL_TIME.checked_add(Duration::from_secs(4000)).unwrap());
+        mock.read_bd_stat.expect().times(2).returning(|| Ok("0 0 0".to_string()));
         mock.read_writeback_limit.expect().times(1).returning(|| Ok("100\n".to_string()));
+        mock.read_bd_stat.expect().times(1).returning(|| Ok("100 0 100".to_string()));
         mock.read_writeback_limit.expect().times(1).returning(|| Ok("0\n".to_string()));
         // Do not refresh idle marker.
         mock.set_idle.expect().with(eq("all")).times(0);
@@ -433,13 +453,17 @@ fn handle_zram_maintenance_untracked_marker_writeback_only() {
 
     {
         let mock = MockContext::new();
-        mock.setup_zram_maintenance();
+        mock.setup_zram_maintenance_no_bd_stat();
         mock.get_boot_time
             .expect()
             .return_const(INITIAL_TIME.checked_add(Duration::from_secs(5000)).unwrap());
+        mock.read_bd_stat.expect().times(2).returning(|| Ok("0 0 0".to_string()));
         mock.read_writeback_limit.expect().times(1).returning(|| Ok("100\n".to_string()));
+        mock.read_bd_stat.expect().times(2).returning(|| Ok("10 0 10".to_string()));
         mock.read_writeback_limit.expect().times(1).returning(|| Ok("90\n".to_string()));
+        mock.read_bd_stat.expect().times(2).returning(|| Ok("30 0 30".to_string()));
         mock.read_writeback_limit.expect().times(1).returning(|| Ok("70\n".to_string()));
+        mock.read_bd_stat.expect().times(1).returning(|| Ok("60 0 60".to_string()));
         mock.read_writeback_limit.expect().times(1).returning(|| Ok("40\n".to_string()));
         // Refresh idle marker again.
         mock.set_idle.expect().with(eq("all")).times(1).returning(|_| Ok(()));

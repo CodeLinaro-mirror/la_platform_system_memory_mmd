@@ -83,6 +83,7 @@ pub fn update_writeback_metrics(
         Err(ZramWritebackError::WritebackLimit(_)) => {
             WritebackResult::WritebackAccessWritebackLimitFail
         }
+        Err(ZramWritebackError::LoadStatsError(_)) => WritebackResult::WritebackLoadStatsFail,
     };
 
     if let Ok(details) = result {
