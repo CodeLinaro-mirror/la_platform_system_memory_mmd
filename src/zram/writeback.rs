@@ -274,7 +274,7 @@ impl ZramWriteback {
             None
         };
 
-        if params.huge_idle && writeback_limit.map_or(true, |limit| limit > 0) {
+        if params.huge_idle && writeback_limit.is_none_or(|limit| limit > 0) {
             writeback_limit = self.writeback::<Z, M>(
                 params,
                 Mode::HugeIdle,
@@ -284,7 +284,7 @@ impl ZramWriteback {
                 now,
             )?;
         }
-        if params.idle && writeback_limit.map_or(true, |limit| limit > 0) {
+        if params.idle && writeback_limit.is_none_or(|limit| limit > 0) {
             writeback_limit = self.writeback::<Z, M>(
                 params,
                 Mode::Idle,
@@ -294,7 +294,7 @@ impl ZramWriteback {
                 now,
             )?;
         }
-        if params.huge && writeback_limit.map_or(true, |limit| limit > 0) {
+        if params.huge && writeback_limit.is_none_or(|limit| limit > 0) {
             self.writeback::<Z, M>(
                 params,
                 Mode::Huge,

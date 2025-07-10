@@ -239,7 +239,7 @@ fn handle_zram_writeback<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
             // If there is no limit or if we managed to write everything without hitting the
             // limit, it means there are no idle pages left in zram. If we did hit the limit,
             // it means there is no idle pages remaining because mmd always write back huge pages last.
-            details.limit.map_or(true, |limit| limit.actual_pages != total_written_pages)
+            details.limit.is_none_or(|limit| limit.actual_pages != total_written_pages)
                 || details.huge.written_pages > 0
         }
         Err(ZramWritebackError::BackoffTime)
