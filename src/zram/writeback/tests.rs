@@ -44,6 +44,7 @@ struct MockContext<'a> {
     read_writeback_limit:
         crate::zram::__mock_MockSysfsZramApi_SysfsZramApi::__read_writeback_limit::Context,
     set_idle: crate::zram::__mock_MockSysfsZramApi_SysfsZramApi::__set_idle::Context,
+    read_bd_stat: crate::zram::__mock_MockSysfsZramApi_SysfsZramApi::__read_bd_stat::Context,
     get_boot_time: crate::time::__mock_MockTimeApi_TimeApi::__get_boot_time::Context,
     read_meminfo: crate::os::__mock_MockMeminfoApi_MeminfoApi::__read_meminfo::Context,
     // Lock will be released after mock contexts are dropped.
@@ -63,6 +64,7 @@ impl MockContext<'_> {
             write_writeback_limit: MockSysfsZramApi::write_writeback_limit_context(),
             read_writeback_limit: MockSysfsZramApi::read_writeback_limit_context(),
             set_idle: MockSysfsZramApi::set_idle_context(),
+            read_bd_stat: MockSysfsZramApi::read_bd_stat_context(),
             get_boot_time: MockTimeApi::get_boot_time_context(),
             read_meminfo: MockMeminfoApi::read_meminfo_context(),
             _meminfo_lock,
@@ -133,6 +135,7 @@ fn test_get_zram_writeback_status_failure() {
 fn mark_and_flush_pages() {
     let mock = MockContext::new();
     let mut seq = Sequence::new();
+    mock.read_bd_stat.expect().returning(|| Ok("0 0 0".to_string()));
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
     let params = Params { huge_idle: true, idle: true, huge: true, ..Default::default() };
@@ -166,6 +169,7 @@ fn mark_and_flush_pages_before_backoff() {
     mock.writeback.expect().returning(|_| Ok(()));
     mock.write_writeback_limit.expect().returning(|_| Ok(()));
     mock.set_idle.expect().returning(|_| Ok(()));
+    mock.read_bd_stat.expect().returning(|| Ok("0 0 0".to_string()));
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
     let params = Params { backoff_duration: Duration::from_secs(100), ..Default::default() };
@@ -206,6 +210,7 @@ fn mark_and_flush_pages_after_backoff() {
     mock.writeback.expect().returning(|_| Ok(()));
     mock.write_writeback_limit.expect().returning(|_| Ok(()));
     mock.set_idle.expect().returning(|_| Ok(()));
+    mock.read_bd_stat.expect().returning(|| Ok("0 0 0".to_string()));
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
     let params = Params {
@@ -254,6 +259,7 @@ fn mark_and_flush_pages_idle_time() {
     let mock = MockContext::new();
     mock.write_writeback_limit.expect().returning(|_| Ok(()));
     mock.writeback.expect().returning(|_| Ok(()));
+    mock.read_bd_stat.expect().returning(|| Ok("0 0 0".to_string()));
     let meminfo = "MemTotal: 10000 kB
         MemAvailable: 8000 kB";
     mock.read_meminfo.expect().returning(|| Ok(meminfo.to_string()));
@@ -289,6 +295,7 @@ fn mark_and_flush_pages_try_mark_idle_again() {
     let mock = MockContext::new();
     mock.write_writeback_limit.expect().returning(|_| Ok(()));
     mock.writeback.expect().returning(|_| Ok(()));
+    mock.read_bd_stat.expect().returning(|| Ok("0 0 0".to_string()));
     let meminfo = "MemTotal: 10000 kB
         MemAvailable: 8000 kB";
     mock.read_meminfo.expect().returning(|| Ok(meminfo.to_string()));
@@ -342,6 +349,7 @@ fn mark_and_flush_pages_idle_time_adjusted_by_suspend_duration() {
     let mock = MockContext::new();
     mock.write_writeback_limit.expect().returning(|_| Ok(()));
     mock.writeback.expect().returning(|_| Ok(()));
+    mock.read_bd_stat.expect().returning(|| Ok("0 0 0".to_string()));
     let meminfo = "MemTotal: 10000 kB
         MemAvailable: 8000 kB";
     mock.read_meminfo.expect().returning(|| Ok(meminfo.to_string()));
@@ -379,6 +387,7 @@ fn mark_and_flush_pages_calculate_idle_failure() {
     let mock = MockContext::new();
     mock.write_writeback_limit.expect().returning(|_| Ok(()));
     mock.writeback.expect().returning(|_| Ok(()));
+    mock.read_bd_stat.expect().returning(|| Ok("0 0 0".to_string()));
     mock.setup_default_writeback_limit_read();
     let params = Params {
         min_idle: Duration::from_secs(4000),
@@ -408,6 +417,7 @@ fn mark_and_flush_pages_mark_idle_failure() {
     let mock = MockContext::new();
     mock.write_writeback_limit.expect().returning(|_| Ok(()));
     mock.writeback.expect().returning(|_| Ok(()));
+    mock.read_bd_stat.expect().returning(|| Ok("0 0 0".to_string()));
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
     let params = Params::default();
@@ -436,6 +446,7 @@ fn mark_and_flush_pages_skip_huge_idle() {
     let mock = MockContext::new();
     mock.write_writeback_limit.expect().returning(|_| Ok(()));
     mock.set_idle.expect().returning(|_| Ok(()));
+    mock.read_bd_stat.expect().returning(|| Ok("0 0 0".to_string()));
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
     let params = Params { huge_idle: false, idle: true, huge: true, ..Default::default() };
@@ -465,6 +476,7 @@ fn mark_and_flush_pages_skip_idle() {
     let mock = MockContext::new();
     mock.write_writeback_limit.expect().returning(|_| Ok(()));
     mock.set_idle.expect().returning(|_| Ok(()));
+    mock.read_bd_stat.expect().returning(|| Ok("0 0 0".to_string()));
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
     let params = Params { huge_idle: true, idle: false, huge: true, ..Default::default() };
@@ -494,6 +506,7 @@ fn mark_and_flush_pages_skip_huge() {
     let mock = MockContext::new();
     mock.write_writeback_limit.expect().returning(|_| Ok(()));
     mock.set_idle.expect().returning(|_| Ok(()));
+    mock.read_bd_stat.expect().returning(|| Ok("0 0 0".to_string()));
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
     let params = Params { huge_idle: true, idle: true, huge: false, ..Default::default() };
@@ -523,6 +536,7 @@ fn mark_and_flush_pages_write_limit_from_orig_data_size() {
     let mock = MockContext::new();
     mock.writeback.expect().returning(|_| Ok(()));
     mock.set_idle.expect().returning(|_| Ok(()));
+    mock.read_bd_stat.expect().returning(|| Ok("0 0 0".to_string()));
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
     let params = Params {
@@ -559,6 +573,7 @@ fn mark_and_flush_pages_write_limit_from_orig_data_size_with_big_page_size() {
     let mock = MockContext::new();
     mock.writeback.expect().returning(|_| Ok(()));
     mock.set_idle.expect().returning(|_| Ok(()));
+    mock.read_bd_stat.expect().returning(|| Ok("0 0 0".to_string()));
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
     let page_size = 2 * DEFAULT_PAGE_SIZE;
@@ -590,6 +605,7 @@ fn mark_and_flush_pages_write_limit_capped_by_current_writeback_size() {
     let mock = MockContext::new();
     mock.writeback.expect().returning(|_| Ok(()));
     mock.set_idle.expect().returning(|_| Ok(()));
+    mock.read_bd_stat.expect().returning(|| Ok("0 0 0".to_string()));
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
     let params = Params {
@@ -627,6 +643,7 @@ fn mark_and_flush_pages_write_limit_capped_by_min_pages() {
     let mock = MockContext::new();
     mock.writeback.expect().returning(|_| Ok(()));
     mock.set_idle.expect().returning(|_| Ok(()));
+    mock.read_bd_stat.expect().returning(|| Ok("0 0 0".to_string()));
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
     let params = Params {
@@ -664,6 +681,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit_with_no_log() {
     let mock = MockContext::new();
     mock.writeback.expect().returning(|_| Ok(()));
     mock.set_idle.expect().returning(|_| Ok(()));
+    mock.read_bd_stat.expect().returning(|| Ok("0 0 0".to_string()));
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
     let params = Params {
@@ -720,10 +738,12 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit() {
     let base_point = TimeApiImpl::get_boot_time();
 
     // Sets 100 as the daily limit for the first time.
+    mock.read_bd_stat.expect().times(1).returning(|| Ok("0 0 0".to_string()));
     mock.write_writeback_limit.expect().with(eq("100")).times(1).returning(|_| Ok(()));
     // Load updated writeback_limit as the initial value.
     mock.read_writeback_limit.expect().times(1).returning(|| Ok("100".to_string()));
     // On first writeback, 40 pages are written back.
+    mock.read_bd_stat.expect().returning(|| Ok("40 0 40".to_string()));
     mock.read_writeback_limit.expect().returning(|| Ok("60".to_string()));
 
     assert!(zram_writeback
@@ -755,6 +775,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit_expired() {
     let mock = MockContext::new();
     mock.writeback.expect().returning(|_| Ok(()));
     mock.set_idle.expect().returning(|_| Ok(()));
+    mock.read_bd_stat.expect().returning(|| Ok("0 0 0".to_string()));
     mock.setup_default_meminfo();
     let params = Params {
         huge_idle: true,
@@ -808,6 +829,7 @@ fn mark_and_flush_pages_skip_on_write_limit() {
     let mock = MockContext::new();
     mock.write_writeback_limit.expect().returning(|_| Ok(()));
     mock.set_idle.expect().returning(|_| Ok(()));
+    mock.read_bd_stat.expect().returning(|| Ok("0 0 0".to_string()));
     mock.setup_default_meminfo();
     let params = Params { huge_idle: true, idle: true, huge: true, ..Default::default() };
     let stats = default_stats(&params);
@@ -861,7 +883,9 @@ fn mark_and_flush_pages_skip_next_by_daily_limit() {
     let base_point = TimeApiImpl::get_boot_time();
 
     // Load updated writeback_limit as the initial value.
+    mock.read_bd_stat.expect().times(1).returning(|| Ok("0 0 0".to_string()));
     mock.read_writeback_limit.expect().times(1).returning(|| Ok("100\n".to_string()));
+    mock.read_bd_stat.expect().times(1).returning(|| Ok("100 0 100".to_string()));
     // On first writeback, writeback limit becomes zero and skip following writeback.
     mock.read_writeback_limit.expect().returning(|| Ok("0\n".to_string()));
     assert!(zram_writeback
@@ -926,7 +950,9 @@ fn mark_and_flush_pages_fails_to_record_history_by_writeback_error() {
     let base_point = TimeApiImpl::get_boot_time();
 
     mock.write_writeback_limit.expect().with(eq("100")).times(1).returning(|_| Ok(()));
+    mock.read_bd_stat.expect().times(1).returning(|| Ok("0 0 0".to_string()));
     mock.read_writeback_limit.expect().times(1).returning(|| Ok("100\n".to_string()));
+    mock.read_bd_stat.expect().times(2).returning(|| Ok("70 0 70".to_string()));
     mock.read_writeback_limit.expect().times(1).returning(|| Ok("30\n".to_string()));
     mock.writeback.expect().times(1).returning(|_| Err(std::io::Error::other("error")));
     assert!(zram_writeback
@@ -941,6 +967,7 @@ fn mark_and_flush_pages_fails_to_record_history_by_writeback_error() {
 
     mock.write_writeback_limit.checkpoint();
     // 70 pages of previous writeback is discounted.
+    mock.read_bd_stat.expect().returning(|| Ok("70 0 70".to_string()));
     mock.write_writeback_limit.expect().with(eq("30")).times(1).returning(|_| Ok(()));
     mock.read_writeback_limit.expect().returning(|| Ok("30\n".to_string()));
     mock.writeback.expect().returning(|_| Ok(()));
@@ -977,7 +1004,9 @@ fn mark_and_flush_pages_fails_to_record_history_by_limit_load_error() {
     );
     let base_point = TimeApiImpl::get_boot_time();
 
+    mock.read_bd_stat.expect().times(1).returning(|| Ok("0 0 0".to_string()));
     mock.read_writeback_limit.expect().times(1).returning(|| Ok("100\n".to_string()));
+    mock.read_bd_stat.expect().times(1).returning(|| Ok("100 0 100".to_string()));
     // read writeback_limit fails just after writeback.
     mock.read_writeback_limit.expect().returning(|| Err(std::io::Error::other("error")));
     assert!(zram_writeback
@@ -1025,7 +1054,9 @@ fn mark_and_flush_pages_eio_due_consuming_writeback_limit() {
     );
     let base_point = TimeApiImpl::get_boot_time();
 
+    mock.read_bd_stat.expect().times(1).returning(|| Ok("0 0 0".to_string()));
     mock.read_writeback_limit.expect().times(1).returning(|| Ok("100\n".to_string()));
+    mock.read_bd_stat.expect().times(1).returning(|| Ok("100 0 100".to_string()));
     mock.read_writeback_limit.expect().times(1).returning(|| Ok("0\n".to_string()));
     mock.writeback.expect().returning(|_| Err(std::io::Error::from_raw_os_error(libc::EIO)));
     // EIO with zero writeback limit is not considered as an error.
@@ -1079,12 +1110,16 @@ fn mark_and_flush_pages_output_details() {
     );
 
     mock.write_writeback_limit.expect().with(eq("100")).times(1).returning(|_| Ok(()));
+    mock.read_bd_stat.expect().times(1).returning(|| Ok("0 0 0".to_string()));
     mock.read_writeback_limit.expect().times(1).returning(|| Ok("90\n".to_string()));
     // 10 huge_idle pages were written back.
+    mock.read_bd_stat.expect().times(2).returning(|| Ok("10 0 10".to_string()));
     mock.read_writeback_limit.expect().times(1).returning(|| Ok("80\n".to_string()));
     // 20 idle pages were written back.
+    mock.read_bd_stat.expect().times(2).returning(|| Ok("30 0 30".to_string()));
     mock.read_writeback_limit.expect().times(1).returning(|| Ok("60\n".to_string()));
     // 25 huge pages were written back.
+    mock.read_bd_stat.expect().times(1).returning(|| Ok("55 0 55".to_string()));
     mock.read_writeback_limit.expect().times(1).returning(|| Ok("35\n".to_string()));
 
     let result = zram_writeback.mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
@@ -1096,9 +1131,9 @@ fn mark_and_flush_pages_output_details() {
     );
     assert!(result.is_ok());
     let details = result.unwrap();
-    assert_eq!(details.limit_pages, 150);
-    assert_eq!(details.daily_limit_pages, 100);
-    assert_eq!(details.actual_limit_pages, 90);
+    assert_eq!(details.limit.as_ref().unwrap().pages, 150);
+    assert_eq!(details.limit.as_ref().unwrap().daily_pages, 100);
+    assert_eq!(details.limit.as_ref().unwrap().actual_pages, 90);
     assert_eq!(details.huge_idle.written_pages, 10);
     assert_eq!(details.idle.written_pages, 20);
     assert_eq!(details.huge.written_pages, 25);
