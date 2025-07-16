@@ -236,10 +236,11 @@ fn handle_zram_writeback<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
                     details.huge.written_pages
                 );
             }
-            // If one writeback attempt reaches the writeback_limit, it means there are still idle
-            // pages in zram. Even in that case, if huge pages are written back, it means there is
-            // no idle pages remaining because mmd always write back huge pages last.
-            details.actual_limit_pages != total_written_pages || details.huge.written_pages > 0
+            // If there is no limit or if we managed to write everything without hitting the
+            // limit, it means there are no idle pages left in zram. If we did hit the limit,
+            // it means there is no idle pages remaining because mmd always write back huge pages last.
+            details.limit.is_none_or(|limit| limit.actual_pages != total_written_pages)
+                || details.huge.written_pages > 0
         }
         Err(ZramWritebackError::BackoffTime)
         | Err(ZramWritebackError::Limit)
@@ -258,6 +259,7 @@ fn load_zram_writeback_params() -> Option<mmd::zram::writeback::Params> {
         return None;
     }
     let mut params = mmd::zram::writeback::Params::default();
+    params.limit_enabled = BoolProp::ZramWritebackLimitEnabled.get(params.limit_enabled);
     params.backoff_duration = SecondsProp::ZramWritebackBackoff.get(params.backoff_duration);
     params.min_idle = SecondsProp::ZramWritebackMinIdle.get(params.min_idle);
     params.max_idle = SecondsProp::ZramWritebackMaxIdle.get(params.max_idle);
