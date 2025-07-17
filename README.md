@@ -60,8 +60,8 @@ using below system properties:
     maintenance is initiated. Default = `3600` (1 hour).
 *   `mm.zram.maintenance.periodic_delay_seconds`: the delay between subsequent
     ZRAM maintenance scheduling. Default = `3600` (1 hour).
-*   `mm.zram.maintenance.idle_only`: whether to only initiate ZRAM maintenance
-    when the device is idle. Default = `true`.
+*   `mm.zram.maintenance.require_device_idle`: whether to only initiate ZRAM
+    maintenance when the device is idle. Default = `true`.
 *   `mm.zram.maintenance.require_battery_not_low`: whether to require battery
     not low before initiating ZRAM maintenance. Default = `true`.
 
