@@ -266,7 +266,7 @@ fn setup_zram_writeback() -> Result<u64, WritebackSetupError> {
             reason: WritebackSetupResult::WritebackSetupSetActualDeviceSizeFail,
         })?;
 
-    info!("setting up zram writeback device with size {}", backing_device_size);
+    info!("setting up zram writeback device with size {backing_device_size}");
     let writeback_device = create_zram_writeback_device::<SetupApiImpl>(
         Path::new(ZRAM_WRITEBACK_FILE_PATH),
         backing_device_size,
