@@ -133,7 +133,7 @@ pub fn report_zram_mm_stat() -> StatsPullResult {
     match generate_zram_mm_stat_atom::<SysfsZramApiImpl>() {
         Ok(atom) => vec![Box::new(atom)],
         Err(e) => {
-            error!("failed to load mm stat atom: {:?}", e);
+            error!("failed to load mm stat atom: {e:?}");
             vec![]
         }
     }
@@ -164,7 +164,7 @@ pub fn report_zram_bd_stat() -> StatsPullResult {
     match generate_zram_bd_stat_atom::<SysfsZramApiImpl>() {
         Ok(atom) => vec![Box::new(atom)],
         Err(e) => {
-            error!("failed to load bd stat atom: {:?}", e);
+            error!("failed to load bd stat atom: {e:?}");
             vec![]
         }
     }
@@ -185,7 +185,7 @@ pub fn report_zram_io_stat() -> StatsPullResult {
     match generate_zram_io_stat_atom::<SysfsZramApiImpl>() {
         Ok(atom) => vec![Box::new(atom)],
         Err(e) => {
-            error!("failed to load io stat atom: {:?}", e);
+            error!("failed to load io stat atom: {e:?}");
             vec![]
         }
     }
