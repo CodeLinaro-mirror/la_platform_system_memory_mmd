@@ -66,7 +66,7 @@ use mmd_aidl_interface::aidl::android::os::IMmd::BnMmd;
 use nix::sys::statvfs::statvfs;
 use properties::SecondsProp;
 use properties::U64Prop;
-use rustutils::system_properties;
+use rustutils::android::system_properties;
 use statslog_rust::zram_setup_executed::CompAlgorithmSetupResult;
 use statslog_rust::zram_setup_executed::RecompressionSetupResult;
 use statslog_rust::zram_setup_executed::WritebackSetupResult;
