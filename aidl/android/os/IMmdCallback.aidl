@@ -20,4 +20,31 @@ package android.os;
  * Callback to register with IMmd interface.
  */
 interface IMmdCallback {
+    enum WritebackStatus {
+        /**
+         * Status indicating that the writeback operation succeeded.
+         */
+        SUCCESS = 1,
+        /**
+         * Status indicating that writeback failed because the backing the backing
+         * device became full.
+         */
+        FAILURE_DEVICE_FULL = 2,
+        /**
+         * Status indicating that writeback failed for an unspecified reason.
+         */
+        FAILURE_OTHER = 3,
+    }
+
+    /**
+     * Callback invoked when a zram writeback operation completes.
+     *
+     * Note this can be invoked with the response to requests issued before
+     * the callback was registered.
+     *
+     * @param pidfd is the pidfd identifying the target process of the operation.
+     * @param status is a code specifying the completion status of the operation.
+     */
+    oneway void onProcessMemoryWritebackComplete(in ParcelFileDescriptor pidfd,
+                                                 WritebackStatus status);
 }

@@ -23,7 +23,10 @@ mod per_process_ioctls;
 #[cfg(test)]
 mod tests;
 
+use std::os::fd::OwnedFd;
 use std::time::Duration;
+
+use log::warn;
 
 use crate::os::get_page_size;
 use crate::os::MeminfoApi;
@@ -33,6 +36,7 @@ use crate::zram::idle::calculate_idle_time;
 use crate::zram::idle::IdleMarker;
 use crate::zram::stats::ZramBdStat;
 use crate::zram::writeback::history::ZramWritebackHistory;
+use crate::zram::writeback::per_process_ioctls::PerProcessIoctls;
 use crate::zram::SysfsZramApi;
 
 /// Error from [ZramWriteback].
@@ -224,6 +228,7 @@ pub struct ZramWriteback {
     total_zram_pages: u64,
     zram_writeback_pages: u64,
     page_size: u64,
+    per_process_ioctls: Option<PerProcessIoctls>,
 }
 
 fn map_writeback_error(remaining_writeback_limit: &Option<u64>, e: std::io::Error) -> Error {
@@ -240,8 +245,17 @@ fn map_writeback_error(remaining_writeback_limit: &Option<u64>, e: std::io::Erro
 
 impl ZramWriteback {
     /// Creates a new [ZramWriteback].
-    pub fn new(total_zram_size: u64, zram_writeback_size: u64) -> Self {
-        Self::new_with_page_size(total_zram_size, zram_writeback_size, get_page_size())
+    pub fn new(
+        total_zram_size: u64,
+        zram_writeback_size: u64,
+        per_process_writeback: bool,
+    ) -> Self {
+        Self::new_with_page_size(
+            total_zram_size,
+            zram_writeback_size,
+            get_page_size(),
+            per_process_writeback,
+        )
     }
 
     /// Creates a new [ZramWriteback] with a specified page size.
@@ -249,17 +263,32 @@ impl ZramWriteback {
         total_zram_size: u64,
         zram_writeback_size: u64,
         page_size: u64,
+        per_process_writeback: bool,
     ) -> Self {
         assert!(page_size != 0);
         let total_zram_pages = total_zram_size / page_size;
         let zram_writeback_pages = zram_writeback_size / page_size;
         assert!(total_zram_pages != 0);
+
+        let per_process_ioctls = if per_process_writeback {
+            match PerProcessIoctls::try_new() {
+                Ok(per_process_ioctls) => per_process_ioctls,
+                Err(err) => {
+                    warn!("Failed to initialize per-process writeback {:?}", err);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         Self {
             history: ZramWritebackHistory::new(),
             last_writeback_at: None,
             total_zram_pages,
             zram_writeback_pages,
             page_size,
+            per_process_ioctls,
         }
     }
 
@@ -430,5 +459,40 @@ impl ZramWriteback {
         self.last_writeback_at = Some(now);
 
         Ok(remaining_writeback_limit)
+    }
+
+    /// Returns true if zram writeback is supported.
+    pub fn supports_process_memory_ops(&self) -> bool {
+        self.per_process_ioctls.is_some()
+    }
+
+    /// Does zram writeback for the given process.
+    ///
+    /// Returns false if writeback is already underway for the given process.
+    pub fn writeback_process_zram_memory<Z: SysfsZramApi>(
+        &mut self,
+        params: &Params,
+        stats: &Stats,
+        now: BootTime,
+        pidfd: &OwnedFd,
+    ) -> Result<()> {
+        let writeback_limit = self.update_writeback_limit::<Z>(params, stats, now, None)?;
+        if writeback_limit == Some(0) {
+            return Err(Error::WritebackDailyLimitExceeded);
+        }
+
+        let per_process_ioctls = self.per_process_ioctls.as_ref().expect("inconsistent checks");
+        let written_pages = per_process_ioctls.writeback(pidfd);
+
+        match written_pages {
+            Ok(written_pages) => {
+                self.history.record(written_pages, now);
+                Ok(())
+            }
+            Err(err) => {
+                let remaining_writeback_limit = load_effective_writeback_limit::<Z>(params);
+                Err(map_writeback_error(&remaining_writeback_limit, err))
+            }
+        }
     }
 }

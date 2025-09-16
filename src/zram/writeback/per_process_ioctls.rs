@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#![allow(dead_code)]
-
 use std::fs::OpenOptions;
 use std::io;
 use std::os::fd::AsRawFd;
