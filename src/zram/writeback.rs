@@ -19,6 +19,7 @@
 //! https://www.kernel.org/doc/Documentation/blockdev/zram.txt
 
 mod history;
+mod per_process_ioctls;
 #[cfg(test)]
 mod tests;
 
