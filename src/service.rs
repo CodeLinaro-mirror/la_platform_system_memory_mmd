@@ -15,9 +15,12 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::VecDeque;
 use std::ops::DerefMut;
 use std::sync::Arc;
+use std::sync::Condvar;
 use std::sync::Mutex;
+use std::thread;
 use std::time::Instant;
 
 use anyhow::Context;
@@ -49,55 +52,91 @@ use crate::ZramIdleMarker;
 use crate::DEFAULT_ZRAM_RECOMPRESSION_ENABLED;
 use crate::DEFAULT_ZRAM_WRITEBACK_ENABLED;
 
-pub struct MmdService<Z: SysfsZramApi, T: TimeApi> {
-    ctx: Arc<Mutex<ZramContext<Z, T>>>,
+enum WorkItem {
+    ZramMaintenance,
 }
 
-impl<Z: SysfsZramApi, T: TimeApi> MmdService<Z, T> {
+pub struct MmdService<Z: SysfsZramApi, T: TimeApi> {
+    ctx: Arc<Mutex<ZramContext<Z, T>>>,
+    pending_work: Arc<(Mutex<VecDeque<WorkItem>>, Condvar)>,
+}
+
+impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> MmdService<Z, T> {
     pub fn new(ctx: Arc<Mutex<ZramContext<Z, T>>>) -> Self {
-        Self { ctx }
+        let pending_work = Arc::new((Mutex::new(VecDeque::new()), Condvar::new()));
+
+        if mmd_flags::mmd_per_process_writeback() {
+            // Spawn and detach a worker thread. The service will live for the
+            // duration of the process, so joining isn't necessary.
+            let pending_work_ref = pending_work.clone();
+            let ctx_ref = ctx.clone();
+            let _ = thread::spawn(|| do_work(ctx_ref, pending_work_ref));
+        }
+
+        Self { ctx, pending_work }
     }
 }
 
-impl<Z: SysfsZramApi + std::marker::Send + 'static, T: TimeApi + std::marker::Send + 'static>
-    Interface for MmdService<Z, T>
-{
-}
+impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> Interface for MmdService<Z, T> {}
 
-impl<Z: SysfsZramApi + std::marker::Send + 'static, T: TimeApi + std::marker::Send + 'static> IMmd
-    for MmdService<Z, T>
-{
+impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> IMmd for MmdService<Z, T> {
     fn doZramMaintenanceAsync(&self) -> BinderResult<()> {
-        let mut atom = create_default_maintenance_atom();
-        let mut ctx = self.ctx.lock().expect("mmd aborts on panics");
-
-        let now = Instant::now();
-        atom.interval_from_previous_seconds =
-            now.duration_since(ctx.last_maintenance_at).as_secs().try_into().unwrap_or(i64::MAX);
-        ctx.last_maintenance_at = now;
-
-        // Pass the loaded system properties here for the testability of
-        // `handle_zram_maintenance()`. Loading parameters may be useless if the zram maintenance
-        // context (i.e. ZramWriteback or ZramRecompression) is none. However it is rare when the
-        // feature system prop (i.e. BoolProp::ZramWritebackEnabled,
-        // BoolProp::ZramRecompressionEnabled) is enabled.
-        handle_zram_maintenance::<Z, MeminfoApiImpl, T>(
-            ctx.deref_mut(),
-            &mut atom,
-            &load_zram_writeback_params(),
-            &load_zram_recompression_params(),
-        );
-
-        if let Err(e) = atom.stats_write() {
-            error!("failed to submit ZramMaintenanceExecuted atom: {e:?}");
+        if mmd_flags::mmd_per_process_writeback() {
+            let mut work_items = self.pending_work.0.lock().expect("mmd aborts on panics");
+            work_items.push_back(WorkItem::ZramMaintenance);
+            self.pending_work.1.notify_one();
+        } else {
+            do_zram_maintenance_and_stats::<Z, T>(&self.ctx);
         }
-
         Ok(())
     }
 
     fn isZramMaintenanceSupported(&self) -> BinderResult<bool> {
         let ctx = self.ctx.lock().expect("mmd aborts on panics");
         Ok(ctx.zram_writeback.is_some() || ctx.zram_recompression.is_some())
+    }
+}
+
+fn do_work<Z: SysfsZramApi, T: TimeApi>(
+    ctx: Arc<Mutex<ZramContext<Z, T>>>,
+    pending_work: Arc<(Mutex<VecDeque<WorkItem>>, Condvar)>,
+) {
+    loop {
+        let mut work_items = pending_work.0.lock().expect("mmd aborts on panics");
+        while work_items.is_empty() {
+            work_items = pending_work.1.wait(work_items).expect("mmd aborts on panics");
+        }
+        let work_item = work_items.pop_front().expect("work disappeared");
+        match work_item {
+            WorkItem::ZramMaintenance => do_zram_maintenance_and_stats::<Z, T>(&ctx),
+        }
+    }
+}
+
+fn do_zram_maintenance_and_stats<Z: SysfsZramApi, T: TimeApi>(ctx: &Arc<Mutex<ZramContext<Z, T>>>) {
+    let mut atom = create_default_maintenance_atom();
+    let mut ctx = ctx.lock().expect("mmd aborts on panics");
+
+    let now = Instant::now();
+    atom.interval_from_previous_seconds =
+        now.duration_since(ctx.last_maintenance_at).as_secs().try_into().unwrap_or(i64::MAX);
+    ctx.last_maintenance_at = now;
+
+    // Pass the loaded system properties here for the testability of
+    // `handle_zram_maintenance()`. Loading parameters may be useless if
+    // the zram maintenance context (i.e. ZramWriteback or
+    // ZramRecompression) is none. However it is rare when the feature
+    // system prop (i.e. BoolProp::ZramWritebackEnabled,
+    // BoolProp::ZramRecompressionEnabled) is enabled.
+    handle_zram_maintenance::<Z, MeminfoApiImpl, T>(
+        ctx.deref_mut(),
+        &mut atom,
+        &load_zram_writeback_params(),
+        &load_zram_recompression_params(),
+    );
+
+    if let Err(e) = atom.stats_write() {
+        error!("failed to submit ZramMaintenanceExecuted atom: {e:?}");
     }
 }
 
