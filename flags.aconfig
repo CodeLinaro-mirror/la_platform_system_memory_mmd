@@ -7,3 +7,11 @@ flag {
   description: "This flag controls whether Memory Management Daemon is enabled"
   bug: "370509309"
 }
+
+# TODO: Replace with Project Vulture flag when available
+flag {
+  name: "mmd_per_process_writeback"
+  namespace: "system_performance"
+  description: "This flag controls whether Memory Management Daemon is enabled"
+  bug: "444659206"
+}
