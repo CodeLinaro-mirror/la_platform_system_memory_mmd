@@ -24,8 +24,11 @@ use std::thread;
 use std::time::Instant;
 
 use anyhow::Context;
+use binder::DeathRecipient;
+use binder::IBinder;
 use binder::Interface;
 use binder::Result as BinderResult;
+use binder::Status as BinderStatus;
 use log::error;
 use log::info;
 use mmd::os::MeminfoApi;
@@ -39,6 +42,7 @@ use mmd::zram::writeback::Error as ZramWritebackError;
 use mmd::zram::writeback::ZramWriteback;
 use mmd::zram::SysfsZramApi;
 use mmd_aidl_interface::aidl::android::os::IMmd::IMmd;
+use mmd_aidl_interface::aidl::android::os::IMmdCallback::IMmdCallback as IMmdCallbackBinder;
 use statslog_rust::zram_maintenance_executed::ZramMaintenanceExecuted;
 
 use crate::atom::create_default_maintenance_atom;
@@ -56,14 +60,21 @@ enum WorkItem {
     ZramMaintenance,
 }
 
+pub struct MmdServiceCallbackState {
+    cb: binder::Strong<dyn IMmdCallbackBinder>,
+    death_recipient: DeathRecipient,
+}
+
 pub struct MmdService<Z: SysfsZramApi, T: TimeApi> {
     ctx: Arc<Mutex<ZramContext<Z, T>>>,
     pending_work: Arc<(Mutex<VecDeque<WorkItem>>, Condvar)>,
+    cb_state: Arc<Mutex<Option<MmdServiceCallbackState>>>,
 }
 
 impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> MmdService<Z, T> {
     pub fn new(ctx: Arc<Mutex<ZramContext<Z, T>>>) -> Self {
         let pending_work = Arc::new((Mutex::new(VecDeque::new()), Condvar::new()));
+        let cb_state = Arc::new(Mutex::new(None));
 
         if mmd_flags::mmd_per_process_writeback() {
             // Spawn and detach a worker thread. The service will live for the
@@ -73,7 +84,7 @@ impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> MmdService<Z, T> {
             let _ = thread::spawn(|| do_work(ctx_ref, pending_work_ref));
         }
 
-        Self { ctx, pending_work }
+        Self { ctx, pending_work, cb_state }
     }
 }
 
@@ -94,6 +105,42 @@ impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> IMmd for MmdService<Z, T> 
     fn isZramMaintenanceSupported(&self) -> BinderResult<bool> {
         let ctx = self.ctx.lock().expect("mmd aborts on panics");
         Ok(ctx.zram_writeback.is_some() || ctx.zram_recompression.is_some())
+    }
+
+    fn registerCallback(&self, cb: &binder::Strong<dyn IMmdCallbackBinder>) -> BinderResult<()> {
+        let mut cb_state = self.cb_state.lock().expect("mmd aborts on panics");
+
+        // Handle the case where the new registration shows up
+        // before the death recipient executes.
+        if let Some(cb_state) = cb_state.as_mut() {
+            if cb_state.cb.as_binder().ping_binder().is_ok() {
+                return Err(BinderStatus::new_exception_str(
+                    binder::ExceptionCode::ILLEGAL_STATE,
+                    Some("callback already registered"),
+                ));
+            }
+            if let Err(e) = cb_state.cb.as_binder().unlink_to_death(&mut cb_state.death_recipient) {
+                error!("Failed to unlink binder: {:?}", e);
+            }
+        };
+
+        let cb_state_ref = self.cb_state.clone();
+        let cb_ref = cb.clone();
+        let mut new_cb_state = MmdServiceCallbackState {
+            cb: cb.clone(),
+            death_recipient: DeathRecipient::new(move || {
+                let mut cb_state = cb_state_ref.lock().expect("mmd aborts on panics");
+                // Clear state if this death recipient's callback is still the
+                // state's current callback. The extra check is done to prevent
+                // races with new callback registration.
+                if cb_state.as_ref().is_some_and(|cb_state| cb_state.cb == cb_ref) {
+                    *cb_state = None
+                }
+            }),
+        };
+        cb.as_binder().link_to_death(&mut new_cb_state.death_recipient)?;
+        *cb_state = Some(new_cb_state);
+        Ok(())
     }
 }
 

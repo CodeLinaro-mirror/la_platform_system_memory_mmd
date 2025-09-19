@@ -16,6 +16,8 @@
 
 package android.os;
 
+import android.os.IMmdCallback;
+
 /**
  * Binder interface of mmd.
  *
@@ -42,4 +44,13 @@ interface IMmd {
      * useless.
      */
     boolean isZramMaintenanceSupported();
+
+    /**
+     * Registers the IMmdCallback object for mmd to call.
+     *
+     * @param cb is the IMmdCallback object.
+     * @throws RemoteException if a callback is already registered. Note that dead callbacks
+     *         are automatically unregistered to allow for a new call to registerCallback.
+     */
+    void registerCallback(in IMmdCallback cb);
 }

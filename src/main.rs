@@ -615,6 +615,9 @@ fn main() {
         }
     }
 
+    // Apparently DeathRecipients may not work properly without a thread pool.
+    binder::ProcessState::start_thread_pool();
+
     let ctx = Arc::new(Mutex::new(ZramContext {
         zram_writeback,
         zram_recompression,
