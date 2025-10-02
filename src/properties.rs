@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use flags_rust::GetServerConfigurableFlag;
 use log::error;
-use rustutils::system_properties;
+use rustutils::android::system_properties;
 
 const SERVER_CONFIG_NAMESPACE: &str = "mmd_native";
 
