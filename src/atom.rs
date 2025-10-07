@@ -83,6 +83,7 @@ pub fn update_writeback_metrics(
         Err(ZramWritebackError::WritebackLimit(_)) => {
             WritebackResult::WritebackAccessWritebackLimitFail
         }
+        Err(ZramWritebackError::LoadStatsError(_)) => WritebackResult::WritebackLoadStatsFail,
     };
 
     if let Ok(details) = result {
@@ -90,11 +91,13 @@ pub fn update_writeback_metrics(
         atom.writeback_huge_idle_pages = u64_to_i64(details.huge_idle.written_pages);
         atom.writeback_idle_pages = u64_to_i64(details.idle.written_pages);
         atom.writeback_huge_pages = u64_to_i64(details.huge.written_pages);
-        atom.writeback_limit_kb = u64_to_i64(details.limit_pages.saturating_mul(kb_per_page));
-        atom.writeback_daily_limit_kb =
-            u64_to_i64(details.daily_limit_pages.saturating_mul(kb_per_page));
-        atom.writeback_actual_limit_kb =
-            u64_to_i64(details.actual_limit_pages.saturating_mul(kb_per_page));
+        if let Some(limit) = &details.limit {
+            atom.writeback_limit_kb = u64_to_i64(limit.pages.saturating_mul(kb_per_page));
+            atom.writeback_daily_limit_kb =
+                u64_to_i64(limit.daily_pages.saturating_mul(kb_per_page));
+            atom.writeback_actual_limit_kb =
+                u64_to_i64(limit.actual_pages.saturating_mul(kb_per_page));
+        }
         atom.writeback_total_kb = u64_to_i64(
             (details
                 .huge_idle
@@ -130,7 +133,7 @@ pub fn report_zram_mm_stat() -> StatsPullResult {
     match generate_zram_mm_stat_atom::<SysfsZramApiImpl>() {
         Ok(atom) => vec![Box::new(atom)],
         Err(e) => {
-            error!("failed to load mm stat atom: {:?}", e);
+            error!("failed to load mm stat atom: {e:?}");
             vec![]
         }
     }
@@ -161,7 +164,7 @@ pub fn report_zram_bd_stat() -> StatsPullResult {
     match generate_zram_bd_stat_atom::<SysfsZramApiImpl>() {
         Ok(atom) => vec![Box::new(atom)],
         Err(e) => {
-            error!("failed to load bd stat atom: {:?}", e);
+            error!("failed to load bd stat atom: {e:?}");
             vec![]
         }
     }
@@ -182,7 +185,7 @@ pub fn report_zram_io_stat() -> StatsPullResult {
     match generate_zram_io_stat_atom::<SysfsZramApiImpl>() {
         Ok(atom) => vec![Box::new(atom)],
         Err(e) => {
-            error!("failed to load io stat atom: {:?}", e);
+            error!("failed to load io stat atom: {e:?}");
             vec![]
         }
     }
@@ -229,6 +232,7 @@ pub fn create_default_setup_atom() -> ZramSetupExecuted {
 
 #[cfg(test)]
 mod tests {
+    use mmd::zram::writeback::WritebackLimitDetails;
     use mmd::zram::writeback::WritebackModeDetails;
     use mmd::zram::MockSysfsZramApi;
     use mmd::zram::ZRAM_API_MTX;
@@ -245,9 +249,11 @@ mod tests {
                 huge_idle: WritebackModeDetails { written_pages: 1 },
                 idle: WritebackModeDetails { written_pages: 12345 },
                 huge: WritebackModeDetails { written_pages: u64::MAX },
-                limit_pages: 1,
-                daily_limit_pages: 6789,
-                actual_limit_pages: u64::MAX,
+                limit: Some(WritebackLimitDetails {
+                    pages: 1,
+                    daily_pages: 6789,
+                    actual_pages: u64::MAX,
+                }),
             }),
         );
 
