@@ -53,7 +53,7 @@ const ZRAM_IO_STAT_PATH: &str = "/sys/block/zram0/io_stat";
 ///
 /// We don't have naming conventions for files which is writable only.
 #[cfg_attr(any(test, feature = "test_utils"), mockall::automock)]
-pub trait SysfsZramApi {
+pub trait SysfsZramApi: Send {
     /// Read "/sys/block/zram0/disksize".
     fn read_disksize() -> io::Result<String>;
     /// Write "/sys/block/zram0/disksize".

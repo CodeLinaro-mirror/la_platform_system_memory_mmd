@@ -3,8 +3,8 @@ service mmd /system/bin/mmd
     user mmd
     group mmd system
     critical
-    # For calling swapon syscall
-    capabilities SYS_ADMIN
+    # For calling swapon syscall and per-process writeback, respectively
+    capabilities SYS_ADMIN SYS_NICE
     disabled
 
 on boot
@@ -33,6 +33,12 @@ on property:sys.boot_completed=1
 on property:mmd.enabled_aconfig=true
     # Enable mmd daemon if the system property copied from AConfig flag by
     # "/system/bin/mmd --set-property" is enabled.
+
+    # To do per-process writeback, mmd needs read/write permissions to the
+    # zram device to issue the ioctl. Seccomp is used to restrict mmd to only
+    # ioctls and prevent reading/writing arbitrary swap data.
+    chown root mmd /dev/block/zram0
+    chmod 0660 /dev/block/zram0
 
     # Zram setup requires permissions to the /dev/loop-control device and
     # other zram sysfs files. Doing the setup as root to avoid granting mmd

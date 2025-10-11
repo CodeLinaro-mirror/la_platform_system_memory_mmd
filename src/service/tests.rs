@@ -116,6 +116,7 @@ fn create_zram_context_with_untracked_marker() -> ZramContext<MockSysfsZramApi, 
         zram_writeback: Some(ZramWriteback::new(
             DEFAULT_TOTAL_ZRAM_SIZE,
             DEFAULT_ZRAM_WRITEBACK_SIZE,
+            false,
         )),
         zram_recompression: Some(ZramRecompression::new()),
         suspend_history: SuspendHistory::new(),
@@ -142,6 +143,7 @@ fn handle_zram_maintenance_success() {
         zram_writeback: Some(ZramWriteback::new(
             DEFAULT_TOTAL_ZRAM_SIZE,
             DEFAULT_ZRAM_WRITEBACK_SIZE,
+            false,
         )),
         zram_recompression: Some(ZramRecompression::new()),
         suspend_history: SuspendHistory::new(),
@@ -794,7 +796,7 @@ fn test_is_zram_maintenance_supported() {
     .isZramMaintenanceSupported()
     .unwrap());
     assert!(MmdService::new(Arc::new(Mutex::new(ZramContext {
-        zram_writeback: Some(ZramWriteback::new(1024 * 1024, 1024 * 1024)),
+        zram_writeback: Some(ZramWriteback::new(1024 * 1024, 1024 * 1024, false)),
         zram_recompression: None,
         suspend_history: SuspendHistory::new(),
         idle_marker: ZramIdleMarker::<_, TimeApiImpl>::Tracked(
@@ -816,7 +818,7 @@ fn test_is_zram_maintenance_supported() {
     .isZramMaintenanceSupported()
     .unwrap());
     assert!(MmdService::new(Arc::new(Mutex::new(ZramContext {
-        zram_writeback: Some(ZramWriteback::new(1024 * 1024, 1024 * 1024)),
+        zram_writeback: Some(ZramWriteback::new(1024 * 1024, 1024 * 1024, false)),
         zram_recompression: Some(ZramRecompression::new()),
         suspend_history: SuspendHistory::new(),
         idle_marker: ZramIdleMarker::<_, TimeApiImpl>::Tracked(
