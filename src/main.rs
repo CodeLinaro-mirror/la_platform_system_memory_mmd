@@ -555,9 +555,11 @@ fn main() {
         Ok(Some(zram_writeback_disk_size)) => {
             info!("zram writeback is activated");
             match load_total_zram_size::<SysfsZramApiImpl>() {
-                Ok(total_zram_size) => {
-                    Some(ZramWriteback::new(total_zram_size, zram_writeback_disk_size))
-                }
+                Ok(total_zram_size) => Some(ZramWriteback::new(
+                    total_zram_size,
+                    zram_writeback_disk_size,
+                    mmd_flags::mmd_per_process_writeback(),
+                )),
                 Err(e) => {
                     error!("failed to load total zram size: {e:?}");
                     None
@@ -614,6 +616,9 @@ fn main() {
             }
         }
     }
+
+    // Apparently DeathRecipients may not work properly without a thread pool.
+    binder::ProcessState::start_thread_pool();
 
     let ctx = Arc::new(Mutex::new(ZramContext {
         zram_writeback,

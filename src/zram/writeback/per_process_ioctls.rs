@@ -1,0 +1,80 @@
+// Copyright 2025, The Android Open Source Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::fs::OpenOptions;
+use std::io;
+use std::os::fd::AsRawFd;
+use std::os::fd::OwnedFd;
+
+use nix::ioctl_readwrite;
+
+#[repr(C)]
+struct zram_android_ioc_data_process_writeback {
+    pidfd: u64,
+    written_bytes: u64,
+}
+
+// The ioctl magic and command number
+const ZRAM_ANDROID_IOC_MAGIC: u8 = 0xBB;
+const ZRAM_ANDROID_IOC_PROCESS_WRITEBACK_CMD: u8 = 1;
+
+ioctl_readwrite!(
+    zram_android_ioc_process_writeback,
+    ZRAM_ANDROID_IOC_MAGIC,
+    ZRAM_ANDROID_IOC_PROCESS_WRITEBACK_CMD,
+    zram_android_ioc_data_process_writeback
+);
+
+pub struct PerProcessIoctls {
+    zram_fd: OwnedFd,
+}
+
+impl PerProcessIoctls {
+    pub fn try_new() -> io::Result<Option<PerProcessIoctls>> {
+        let zram = OpenOptions::new().read(true).write(true).open("/dev/block/zram0")?;
+        let zram_fd: OwnedFd = zram.into();
+
+        // SAFETY: The ioctl doesn't close the borrowed fd and doesn't access any memory.
+        let res = unsafe {
+            zram_android_ioc_process_writeback(zram_fd.as_raw_fd(), std::ptr::null_mut())
+        };
+        match res {
+            // Success means the ioctl somehow passed with a null argument. That
+            // means the cmd isn't doing what we expect, so abort.
+            Ok(_) => Ok(None),
+            Err(err) => {
+                // EFAULT means the ioctl cmd was recognized but the kernel
+                // rejected the NULL arg pointer.
+                if err == nix::errno::Errno::EFAULT {
+                    Ok(Some(PerProcessIoctls { zram_fd }))
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+    }
+
+    pub fn writeback(&self, pidfd: &OwnedFd) -> io::Result<u64> {
+        let mut args = zram_android_ioc_data_process_writeback {
+            pidfd: pidfd.as_raw_fd() as u64,
+            written_bytes: 0,
+        };
+
+        // SAFETY: The ioctl doesn't close the borrowed fd. args is the correct type,
+        // valid for the duration of the call since it is local, and not used by
+        // the kernel after the ioctl returns.
+        let _ = unsafe { zram_android_ioc_process_writeback(self.zram_fd.as_raw_fd(), &mut args) }?;
+        Ok(args.written_bytes)
+    }
+}

@@ -131,6 +131,7 @@ filegroup {
     name: "mmd_aidl",
     srcs: [
         "aidl/android/os/IMmd.aidl",
+        "aidl/android/os/IMmdCallback.aidl",
     ],
     path: "aidl",
 }

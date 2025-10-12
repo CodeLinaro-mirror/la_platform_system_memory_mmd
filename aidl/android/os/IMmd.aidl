@@ -16,6 +16,8 @@
 
 package android.os;
 
+import android.os.IMmdCallback;
+
 /**
  * Binder interface of mmd.
  *
@@ -42,4 +44,40 @@ interface IMmd {
      * useless.
      */
     boolean isZramMaintenanceSupported();
+
+    /**
+     * Registers the IMmdCallback object for mmd to call.
+     *
+     * @param cb is the IMmdCallback object.
+     * @throws RemoteException if a callback is already registered. Note that dead callbacks
+     *         are automatically unregistered to allow for a new call to registerCallback.
+     */
+    void registerCallback(in IMmdCallback cb);
+
+    /**
+     * Returns whether zram per-process writeback and prefetch are supported.
+     */
+    boolean supportsProcessMemoryZramOps();
+
+    /**
+     * Begins zram writeback on the specified process.
+     *
+     * Asynchronously writes the target process's memory that is currently in
+     * zram to disk. When writeback is complete,
+     * IMmdCallback.onProcessMemoryWritebackComplete will be invoked with
+     * the target process's pidfd.
+     *
+     * Zram writeback operations are transactional, meaning that when the operation
+     * completes, either all of the process's memory is resident on the backing
+     * disk or all of the process's memory is resident in zram's compressed memory
+     * pool.
+     *
+     * For a given process, only one async writeback operation can be outstanding
+     * at a time.
+     *
+     * @param pidfd is a pidfd of the process to target.
+     *
+     * @return true if async writeback was started
+     */
+    boolean asyncWritebackProcessZramMemory(in ParcelFileDescriptor pidfd);
 }
