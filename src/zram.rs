@@ -53,7 +53,7 @@ const ZRAM_IO_STAT_PATH: &str = "/sys/block/zram0/io_stat";
 ///
 /// We don't have naming conventions for files which is writable only.
 #[cfg_attr(any(test, feature = "test_utils"), mockall::automock)]
-pub trait SysfsZramApi {
+pub trait SysfsZramApi: Send {
     /// Read "/sys/block/zram0/disksize".
     fn read_disksize() -> io::Result<String>;
     /// Write "/sys/block/zram0/disksize".
@@ -175,3 +175,120 @@ impl SysfsZramApi for SysfsZramApiImpl {
 /// https://docs.rs/mockall/latest/mockall/#static-methods
 #[cfg(any(test, feature = "test_utils"))]
 pub static ZRAM_API_MTX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+// The default minimum size a zram writeback device may be.
+// This prevents a writeback device of 1MiB from being created, for example.
+const DEFAULT_WRITEBACK_MIN_VOLUME_SIZE: u64 = 128 << 20; // 128 MiB.
+
+/// Calculates the final writeback device size based on requested parameters and constraints.
+pub fn adjust_writeback_device_size(
+    requested_device_size: u64,
+    min_free_space: u64,
+    free_space: u64,
+    block_size: u64,
+) -> u64 {
+    if free_space <= min_free_space {
+        return 0;
+    }
+
+    let mut adjusted_device_size = if requested_device_size + min_free_space > free_space {
+        free_space - min_free_space
+    } else {
+        requested_device_size
+    };
+
+    if adjusted_device_size < DEFAULT_WRITEBACK_MIN_VOLUME_SIZE {
+        return 0;
+    }
+
+    if adjusted_device_size % block_size != 0 {
+        adjusted_device_size = adjusted_device_size - adjusted_device_size % block_size;
+    }
+    adjusted_device_size
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = 1 << 30;
+    const DEFAULT_BLOCK_SIZE: u64 = 4096;
+
+    #[test]
+    fn adjust_writeback_device_size_enough_disk_space() {
+        let size = adjust_writeback_device_size(
+            /* requested_device_size */ GIB,
+            /* min_free_space */ GIB,
+            /* free_space */ 3 * GIB,
+            DEFAULT_BLOCK_SIZE,
+        );
+        assert_eq!(size, GIB);
+    }
+
+    #[test]
+    fn adjust_writeback_device_size_enough_disk_space_but_size_too_small() {
+        let size = adjust_writeback_device_size(
+            /* requested_device_size */ 127 * MIB,
+            /* min_free_space */ GIB,
+            /* free_space */ 3 * GIB,
+            DEFAULT_BLOCK_SIZE,
+        );
+        assert_eq!(size, 0);
+    }
+
+    #[test]
+    fn adjust_writeback_device_size_enough_disk_space_meeting_min_size_requirement() {
+        let size = adjust_writeback_device_size(
+            /* requested_device_size */ 128 * MIB,
+            /* min_free_space */ GIB,
+            /* free_space */ 3 * GIB,
+            DEFAULT_BLOCK_SIZE,
+        );
+        assert_eq!(size, 128 * MIB);
+    }
+
+    #[test]
+    fn adjust_writeback_device_size_disk_space_too_low() {
+        let size = adjust_writeback_device_size(
+            /* requested_device_size */ GIB,
+            /* min_free_space */ 2 * GIB,
+            /* free_space */ GIB,
+            DEFAULT_BLOCK_SIZE,
+        );
+        assert_eq!(size, 0);
+    }
+
+    #[test]
+    fn adjust_writeback_device_size_needs_adjusted() {
+        let size = adjust_writeback_device_size(
+            /* requested_device_size */ 2 * GIB,
+            /* min_free_space */ GIB,
+            /* free_space */ 2 * GIB,
+            DEFAULT_BLOCK_SIZE,
+        );
+        assert_eq!(size, GIB);
+    }
+
+    #[test]
+    fn adjust_writeback_device_size_too_small_after_adjusted() {
+        let size = adjust_writeback_device_size(
+            /* requested_device_size */ 2 * GIB,
+            /* min_free_space */ GIB,
+            /* free_space */ GIB + MIB,
+            DEFAULT_BLOCK_SIZE,
+        );
+        assert_eq!(size, 0);
+    }
+
+    #[test]
+    fn adjust_writeback_device_size_block_size_alignment() {
+        let size = adjust_writeback_device_size(
+            /* requested_device_size */ GIB + 1,
+            /* min_free_space */ GIB,
+            /* free_space */ 3 * GIB,
+            DEFAULT_BLOCK_SIZE,
+        );
+        assert_eq!(size, GIB);
+    }
+}

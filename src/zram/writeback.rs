@@ -19,10 +19,14 @@
 //! https://www.kernel.org/doc/Documentation/blockdev/zram.txt
 
 mod history;
+mod per_process_ioctls;
 #[cfg(test)]
 mod tests;
 
+use std::os::fd::OwnedFd;
 use std::time::Duration;
+
+use log::warn;
 
 use crate::os::get_page_size;
 use crate::os::MeminfoApi;
@@ -32,6 +36,7 @@ use crate::zram::idle::calculate_idle_time;
 use crate::zram::idle::IdleMarker;
 use crate::zram::stats::ZramBdStat;
 use crate::zram::writeback::history::ZramWritebackHistory;
+use crate::zram::writeback::per_process_ioctls::PerProcessIoctls;
 use crate::zram::SysfsZramApi;
 
 /// Error from [ZramWriteback].
@@ -61,6 +66,12 @@ pub enum Error {
     /// failure on access to /sys/block/zram0/writeback_limit
     #[error("writeback_limit: {0}")]
     WritebackLimit(std::io::Error),
+    /// failure of process writeback due to exceeding the daily limit
+    #[error("writeback exceeded daily limit")]
+    WritebackDailyLimitExceeded,
+    /// failure of process writeback due to backing device being full
+    #[error("writeback failed due full backing device")]
+    WritebackNoSpace,
     /// failure loading zram stats from sysfs
     #[error("failed loading zram stats: {0}")]
     LoadStatsError(crate::zram::stats::Error),
@@ -200,6 +211,16 @@ fn load_current_writeback_limit<Z: SysfsZramApi>() -> Result<u64> {
     contents.trim().parse().map_err(|_| Error::InvalidWritebackLimit)
 }
 
+fn load_effective_writeback_limit<Z: SysfsZramApi>(params: &Params) -> Option<u64> {
+    if params.limit_enabled {
+        // If reading writeback_limit fails, we assume that all
+        // writeback_limit was consumed conservatively.
+        Some(load_current_writeback_limit::<Z>().unwrap_or(0))
+    } else {
+        None
+    }
+}
+
 /// ZramWriteback manages zram writeback policies.
 pub struct ZramWriteback {
     history: ZramWritebackHistory,
@@ -207,12 +228,34 @@ pub struct ZramWriteback {
     total_zram_pages: u64,
     zram_writeback_pages: u64,
     page_size: u64,
+    per_process_ioctls: Option<PerProcessIoctls>,
+}
+
+fn map_writeback_error(remaining_writeback_limit: &Option<u64>, e: std::io::Error) -> Error {
+    match (e.raw_os_error(), remaining_writeback_limit) {
+        // If wbd_wb_limitriteback reaches writeback_limit, the kernel will return
+        // EIO. The kernel shouldn't do any IO between decrementing the limit
+        // and re-checking the limit, so this shouldn't result in false positives.
+        (Some(libc::EIO), Some(0)) => Error::WritebackDailyLimitExceeded,
+        // If the backing device fills up, the kernel returns ENOSPC.
+        (Some(libc::ENOSPC), _) => Error::WritebackNoSpace,
+        _ => Error::Writeback(e),
+    }
 }
 
 impl ZramWriteback {
     /// Creates a new [ZramWriteback].
-    pub fn new(total_zram_size: u64, zram_writeback_size: u64) -> Self {
-        Self::new_with_page_size(total_zram_size, zram_writeback_size, get_page_size())
+    pub fn new(
+        total_zram_size: u64,
+        zram_writeback_size: u64,
+        per_process_writeback: bool,
+    ) -> Self {
+        Self::new_with_page_size(
+            total_zram_size,
+            zram_writeback_size,
+            get_page_size(),
+            per_process_writeback,
+        )
     }
 
     /// Creates a new [ZramWriteback] with a specified page size.
@@ -220,18 +263,67 @@ impl ZramWriteback {
         total_zram_size: u64,
         zram_writeback_size: u64,
         page_size: u64,
+        per_process_writeback: bool,
     ) -> Self {
         assert!(page_size != 0);
         let total_zram_pages = total_zram_size / page_size;
         let zram_writeback_pages = zram_writeback_size / page_size;
         assert!(total_zram_pages != 0);
+
+        let per_process_ioctls = if per_process_writeback {
+            match PerProcessIoctls::try_new() {
+                Ok(per_process_ioctls) => per_process_ioctls,
+                Err(err) => {
+                    warn!("Failed to initialize per-process writeback {:?}", err);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         Self {
             history: ZramWritebackHistory::new(),
             last_writeback_at: None,
             total_zram_pages,
             zram_writeback_pages,
             page_size,
+            per_process_ioctls,
         }
+    }
+
+    fn update_writeback_limit<Z: SysfsZramApi>(
+        &mut self,
+        params: &Params,
+        stats: &Stats,
+        now: BootTime,
+        metric: Option<&mut WritebackDetails>,
+    ) -> Result<Option<u64>> {
+        if !params.limit_enabled {
+            return Ok(None);
+        }
+
+        self.history.cleanup(now);
+        let daily_limit_pages =
+            self.history.calculate_daily_limit(params.max_bytes_per_day / self.page_size, now);
+        let limit_pages = self.calculate_writeback_limit(params, stats);
+
+        let applied_limit_pages = std::cmp::min(limit_pages, daily_limit_pages);
+        if applied_limit_pages == 0 {
+            return Err(Error::Limit);
+        }
+        Z::write_writeback_limit(&applied_limit_pages.to_string())
+            .map_err(Error::WritebackLimit)?;
+        let writeback_limit = load_current_writeback_limit::<Z>()?;
+
+        if let Some(metric) = metric {
+            metric.limit = Some(WritebackLimitDetails {
+                pages: limit_pages,
+                daily_pages: daily_limit_pages,
+                actual_pages: writeback_limit,
+            });
+        }
+        Ok(Some(writeback_limit))
     }
 
     /// Writes back idle or huge zram pages to disk.
@@ -250,29 +342,8 @@ impl ZramWriteback {
         }
 
         let mut details = WritebackDetails::default();
-        let mut writeback_limit = if params.limit_enabled {
-            self.history.cleanup(now);
-            let daily_limit_pages =
-                self.history.calculate_daily_limit(params.max_bytes_per_day / self.page_size, now);
-            let limit_pages = self.calculate_writeback_limit(params, stats);
-
-            let applied_limit_pages = std::cmp::min(limit_pages, daily_limit_pages);
-            if applied_limit_pages == 0 {
-                return Err(Error::Limit);
-            }
-            Z::write_writeback_limit(&applied_limit_pages.to_string())
-                .map_err(Error::WritebackLimit)?;
-            let writeback_limit = load_current_writeback_limit::<Z>()?;
-
-            details.limit = Some(WritebackLimitDetails {
-                pages: limit_pages,
-                daily_pages: daily_limit_pages,
-                actual_pages: writeback_limit,
-            });
-            Some(writeback_limit)
-        } else {
-            None
-        };
+        let mut writeback_limit =
+            self.update_writeback_limit::<Z>(params, stats, now, Some(&mut details))?;
 
         if params.huge_idle && writeback_limit.is_none_or(|limit| limit > 0) {
             writeback_limit = self.writeback::<Z, M>(
@@ -376,26 +447,53 @@ impl ZramWriteback {
         details.written_pages = after.bd_writes_pages - before.bd_writes_pages;
         self.history.record(details.written_pages, now);
 
-        let current_writeback_limit = if params.limit_enabled {
-            // If reading writeback_limit fails, we assume that all writeback_limit was consumed
-            // conservatively.
-            Some(load_current_writeback_limit::<Z>().unwrap_or(0))
-        } else {
-            None
-        };
+        let remaining_writeback_limit = load_effective_writeback_limit::<Z>(params);
 
-        if let Err(e) = result {
-            // If zram writeback reaches writeback_limit, the kernel will return EIO. If
-            // the backing device fills up, the kernel returns ENOSPC. These aren't real
-            // errors, so don't propagate them.
-            match (e.raw_os_error(), current_writeback_limit) {
-                (Some(libc::EIO), Some(0)) | (Some(libc::ENOSPC), _) => (),
-                _ => return Err(Error::Writeback(e)),
-            }
-        }
+        // Hitting the daily limit or running out of space aren't
+        // real errors for system writeback, so don't propagate them.
+        match result.map_err(|e| map_writeback_error(&remaining_writeback_limit, e)) {
+            Ok(()) | Err(Error::WritebackDailyLimitExceeded) | Err(Error::WritebackNoSpace) => (),
+            Err(e) => return Err(e),
+        };
 
         self.last_writeback_at = Some(now);
 
-        Ok(current_writeback_limit)
+        Ok(remaining_writeback_limit)
+    }
+
+    /// Returns true if zram writeback is supported.
+    pub fn supports_process_memory_ops(&self) -> bool {
+        self.per_process_ioctls.is_some()
+    }
+
+    /// Does zram writeback for the given process.
+    ///
+    /// Returns false if writeback is already underway for the given process.
+    pub fn writeback_process_zram_memory<Z: SysfsZramApi>(
+        &mut self,
+        params: &Params,
+        stats: &Stats,
+        now: BootTime,
+        pidfd: &OwnedFd,
+    ) -> Result<()> {
+        let writeback_limit = self.update_writeback_limit::<Z>(params, stats, now, None)?;
+        if writeback_limit == Some(0) {
+            return Err(Error::WritebackDailyLimitExceeded);
+        }
+
+        let per_process_ioctls = self.per_process_ioctls.as_ref().expect("inconsistent checks");
+        let written_bytes = per_process_ioctls.writeback(pidfd);
+
+        match written_bytes {
+            Ok(written_bytes) => {
+                let written_pages = written_bytes / self.page_size;
+                self.history.record(written_pages, now);
+                Ok(())
+            }
+            Err(err) => {
+                let remaining_writeback_limit = load_effective_writeback_limit::<Z>(params);
+                Err(map_writeback_error(&remaining_writeback_limit, err))
+            }
+        }
     }
 }

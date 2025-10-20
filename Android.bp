@@ -13,6 +13,7 @@ rust_defaults {
         "libflags_rust",
         "liblogger",
         "liblog_rust",
+        "libmmd_android",
         "libmmd_flags_rust",
         "libmmdproperties_rust",
         "libnix",
@@ -51,6 +52,35 @@ rust_binary {
     ],
 }
 
+rust_defaults {
+    name: "mmd_setup_defaults",
+    srcs: [
+        "src/mmd_setup.rs",
+    ],
+    rustlibs: [
+        "libanyhow",
+        "liblogger",
+        "liblog_rust",
+        "libmmd_flags_rust",
+        "libmmd_android",
+        "libmmdproperties_rust",
+        "libnix",
+        "librustutils",
+        "libstatslog_rust",
+        "libstatslog_rust_header",
+        "libthiserror",
+    ],
+}
+
+rust_binary {
+    name: "mm_daemon_setup",
+    defaults: ["mmd_setup_defaults"],
+    stem: "mmd_setup",
+    rustlibs: [
+        "libmmd",
+    ],
+}
+
 rust_library {
     name: "libmmd",
     crate_name: "mmd",
@@ -71,17 +101,6 @@ rust_library {
     ],
 }
 
-rust_test {
-    name: "mmd_unit_tests",
-    defaults: ["mmd_defaults"],
-    test_suites: ["general-tests"],
-    auto_gen_config: true,
-    rustlibs: [
-        "libmockall",
-        "libmmd_test_utils",
-    ],
-}
-
 rust_test_host {
     name: "libmmd_unit_tests",
     defaults: ["libmmd_defaults"],
@@ -89,6 +108,26 @@ rust_test_host {
     rustlibs: [
         "libtempfile",
         "libmockall",
+    ],
+}
+
+rust_library {
+    name: "libmmd_android",
+    crate_name: "mmd_android",
+    host_supported: false,
+    srcs: [
+        "src/lib_android.rs",
+    ],
+    rustlibs: [
+        "liblog_rust",
+        "libflags_rust",
+        "libmmd",
+        "libmmd_flags_rust",
+        "libmmdproperties_rust",
+        "librustutils",
+        "libstatslog_rust",
+        "libstatslog_rust_header",
+        "libstatspull_rust",
     ],
 }
 
@@ -131,6 +170,7 @@ filegroup {
     name: "mmd_aidl",
     srcs: [
         "aidl/android/os/IMmd.aidl",
+        "aidl/android/os/IMmdCallback.aidl",
     ],
     path: "aidl",
 }
