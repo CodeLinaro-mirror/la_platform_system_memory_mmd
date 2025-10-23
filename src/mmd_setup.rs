@@ -18,6 +18,7 @@
 
 use std::fmt;
 use std::path::Path;
+use std::thread::JoinHandle;
 
 use anyhow::anyhow;
 use anyhow::Context;
@@ -90,7 +91,7 @@ impl fmt::Debug for WritebackSetupError {
     }
 }
 
-fn setup_zram_writeback() -> Result<u64, WritebackSetupError> {
+fn setup_zram_writeback() -> Result<(u64, Option<JoinHandle<()>>), WritebackSetupError> {
     let zram_writeback_status =
         get_zram_writeback_status::<SysfsZramApiImpl>().map_err(|e| WritebackSetupError {
             source: e.into(),
@@ -165,7 +166,7 @@ fn setup_zram_writeback() -> Result<u64, WritebackSetupError> {
     );
     if backing_device_size == 0 {
         warn!("zram writeback is enabled but backing device size is 0, skipping zram writeback device setup");
-        return Ok(backing_device_size);
+        return Ok((backing_device_size, None));
     }
 
     mmdproperties::mmdproperties::set_actual_zram_backing_device_size(backing_device_size)
@@ -203,9 +204,13 @@ fn setup_zram_writeback() -> Result<u64, WritebackSetupError> {
     if let Err(e) = clear_block_device_scheduler(device_name) {
         warn!("failed to clear writeback device scheduler: {e:?}");
     }
-    if let Err(e) = configure_block_device_queue_depth(device_name, "/") {
-        warn!("failed to configure device queue depth: {e:?}");
-    }
+
+    let device_name_string = device_name.to_string();
+    let join_handle = std::thread::spawn(move || {
+        if let Err(e) = configure_block_device_queue_depth(&device_name_string, "/") {
+            warn!("failed to configure device queue depth: {e:?}");
+        }
+    });
 
     let device_path_str = device_path
         .to_str()
@@ -220,7 +225,7 @@ fn setup_zram_writeback() -> Result<u64, WritebackSetupError> {
             source: e,
             reason: WritebackSetupResult::WritebackSetupSetWritebackDeviceFail,
         })?;
-    Ok(backing_device_size)
+    Ok((backing_device_size, Some(join_handle)))
 }
 
 #[derive(thiserror::Error)]
@@ -337,18 +342,18 @@ fn setup_zram_comp_algorithm(comp_algorithm: String) -> Result<(), CompressionAl
     Ok(())
 }
 
-fn setup_zram(zram_setup_atom: &mut ZramSetupExecuted) -> anyhow::Result<()> {
+fn setup_zram(zram_setup_atom: &mut ZramSetupExecuted) -> anyhow::Result<Option<JoinHandle<()>>> {
     zram_setup_atom.zram_setup_result = ZramSetupResult::ZramSetupCheckStatus;
     let zram_activated = is_zram_swap_activated::<SetupApiImpl>()?;
     if zram_activated {
         info!("zram is already on, skipping zram setup");
         zram_setup_atom.zram_setup_result = ZramSetupResult::ZramSetupActivated;
-        return Ok(());
+        return Ok(None);
     }
 
-    if BoolProp::ZramWritebackEnabled.get(DEFAULT_ZRAM_WRITEBACK_ENABLED) {
+    let join_handle = if BoolProp::ZramWritebackEnabled.get(DEFAULT_ZRAM_WRITEBACK_ENABLED) {
         match setup_zram_writeback() {
-            Ok(device_size) => {
+            Ok((device_size, join_handle)) => {
                 if device_size > 0 {
                     // u64 bytes in MiB should fit int64.
                     zram_setup_atom.writeback_size_mb = (device_size / MIB) as i64;
@@ -358,6 +363,7 @@ fn setup_zram(zram_setup_atom: &mut ZramSetupExecuted) -> anyhow::Result<()> {
                     zram_setup_atom.writeback_setup_result =
                         WritebackSetupResult::WritebackSetupDeviceSizeZero;
                 }
+                join_handle
             }
             Err(e) => {
                 error!(
@@ -365,9 +371,12 @@ fn setup_zram(zram_setup_atom: &mut ZramSetupExecuted) -> anyhow::Result<()> {
                     backing device"
                 );
                 zram_setup_atom.writeback_setup_result = e.reason;
+                None
             }
         }
-    }
+    } else {
+        None
+    };
 
     if BoolProp::ZramRecompressionEnabled.get(DEFAULT_ZRAM_RECOMPRESSION_ENABLED) {
         match setup_zram_recompression() {
@@ -412,7 +421,7 @@ fn setup_zram(zram_setup_atom: &mut ZramSetupExecuted) -> anyhow::Result<()> {
     activate_result?;
     // u64 bytes in MiB should fit int64.
     zram_setup_atom.zram_size_mb = (zram_size / MIB) as i64;
-    Ok(())
+    Ok(join_handle)
 }
 
 fn main() {
@@ -438,7 +447,10 @@ fn main() {
     if let Err(e) = zram_setup_atom.stats_write() {
         error!("failed to submit ZramSetupExecuted atom: {e:?}");
     }
-    setup_zram_result.expect("zram setup");
+    let join_handle = setup_zram_result.expect("zram setup");
 
     system_properties::write("mmd.setup_complete", "true").expect("failed to set setup_complete");
+    if let Some(join_handle) = join_handle {
+        let _ = join_handle.join();
+    }
 }
