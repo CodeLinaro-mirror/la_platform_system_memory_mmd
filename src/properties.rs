@@ -56,14 +56,23 @@ pub fn is_zram_enabled() -> bool {
 /// clippy::enum_variant_names is allowed because we may add more properties.
 #[allow(clippy::enum_variant_names)]
 pub enum BoolProp {
+    /// Whether zram writeback should be enabled.
     ZramWritebackEnabled,
+    /// Whether zram huge idle page writeback should be enabled.
     ZramWritebackHugeIdleEnabled,
+    /// Whether zram idle page writeback should be enabled.
     ZramWritebackIdleEnabled,
+    /// Whether zram huge page writeback should be enabled.
     ZramWritebackHugeEnabled,
+    /// Whether zram writeback limit should be enabled.
     ZramWritebackLimitEnabled,
+    /// Whether zram recompression should be enabled.
     ZramRecompressionEnabled,
+    /// Whether zram recompression of huge idle pages should be enabled.
     ZramRecompressionHugeIdleEnabled,
+    /// Whether zram recompression of idle pages should be enabled.
     ZramRecompressionIdleEnabled,
+    /// Whether zram recompression of huge pages should be enabled.
     ZramRecompressionHugeEnabled,
 }
 
@@ -82,6 +91,7 @@ impl BoolProp {
         }
     }
 
+    /// Gets the value of the property.
     pub fn get(&self, default: bool) -> bool {
         if let Some(v) = read(self.flag_name()) {
             v
@@ -96,10 +106,15 @@ impl BoolProp {
 /// clippy::enum_variant_names is allowed because we may add more properties.
 #[allow(clippy::enum_variant_names)]
 pub enum U64Prop {
+    /// Minimum bytes to write back in 1 round.
     ZramWritebackMinBytes,
+    /// Maximum bytes to write back in 1 round.
     ZramWritebackMaxBytes,
+    /// Maximum bytes to write back in 1 day.
     ZramWritebackMaxBytesPerDay,
+    /// Minimum size in bytes of a compresed page in zram to be eligible for recompression.
     ZramRecompressionThresholdBytes,
+    /// Minimum free disk space in MiB required to set up the writeback device.
     ZramWritebackMinFreeSpaceMib,
 }
 
@@ -114,6 +129,7 @@ impl U64Prop {
         }
     }
 
+    /// Gets the value of the property.
     pub fn get(&self, default: u64) -> u64 {
         if let Some(v) = read(self.flag_name()) {
             v
@@ -128,11 +144,21 @@ impl U64Prop {
 /// clippy::enum_variant_names is allowed because we may add more properties.
 #[allow(clippy::enum_variant_names)]
 pub enum SecondsProp {
+    /// Minimum interval between writeback attempts.
     ZramWritebackBackoff,
+    /// Minimum seconds to use for calculating idle page age for writeback
+    /// based on memory utilization.
     ZramWritebackMinIdle,
+    /// Maximum seconds to use for calculating idle page age for writeback
+    /// based on memory utilization.
     ZramWritebackMaxIdle,
+    /// Minimum interval between recompression attempts.
     ZramRecompressionBackoff,
+    /// Minimum seconds to use for calculating idle page age for recompression
+    /// based on memory utilization.
     ZramRecompressionMinIdle,
+    /// Maximum seconds to use for calculating idle page age for recompression
+    /// based on memory utilization.
     ZramRecompressionMaxIdle,
 }
 
@@ -148,6 +174,7 @@ impl SecondsProp {
         }
     }
 
+    /// Gets the value of the property.
     pub fn get(&self, default: Duration) -> Duration {
         if let Some(v) = read::<u64>(self.flag_name()) {
             Duration::from_secs(v)
@@ -162,9 +189,14 @@ impl SecondsProp {
 /// clippy::enum_variant_names is allowed because we may add more properties.
 #[allow(clippy::enum_variant_names)]
 pub enum StringProp {
+    /// Zram device size in bytes, or a percentage of device memory.
     ZramSize,
+    /// Zram compression algorithm to use.
     ZramCompAlgorithm,
+    /// The size of the writeback device in bytes or as a percentage of
+    /// the data partition.
     ZramWritebackDeviceSize,
+    /// Zram recompression algorithm to use.
     ZramRecompressionAlgorithm,
 }
 
@@ -178,6 +210,7 @@ impl StringProp {
         }
     }
 
+    /// Gets the value of the property.
     pub fn get<T: ToString + ?Sized>(&self, default: &T) -> String {
         read(self.flag_name()).unwrap_or_else(|| default.to_string())
     }
