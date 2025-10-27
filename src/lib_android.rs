@@ -15,4 +15,5 @@
 //! This is library part of mmd which does depends on Android specific APIs.
 
 pub mod atom;
+pub mod block_dev;
 pub mod properties;

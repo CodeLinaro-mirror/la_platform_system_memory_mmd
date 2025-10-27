@@ -15,23 +15,20 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::VecDeque;
 use std::ops::DerefMut;
-use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
+use std::sync::mpsc::channel;
+use std::sync::mpsc::Receiver;
+use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::sync::Condvar;
 use std::sync::Mutex;
 use std::thread;
 use std::time::Instant;
 
 use anyhow::Context;
-use binder::DeathRecipient;
-use binder::IBinder;
 use binder::Interface;
 use binder::ParcelFileDescriptor;
 use binder::Result as BinderResult;
-use binder::Status as BinderStatus;
 use log::error;
 use log::info;
 use log::warn;
@@ -46,15 +43,14 @@ use mmd::zram::writeback::Error as ZramWritebackError;
 use mmd::zram::writeback::ZramWriteback;
 use mmd::zram::SysfsZramApi;
 use mmd_aidl_interface::aidl::android::os::IMmd::IMmd;
-use mmd_aidl_interface::aidl::android::os::IMmdCallback::IMmdCallback;
-use mmd_aidl_interface::aidl::android::os::IMmdCallback::WritebackStatus::WritebackStatus;
+use mmd_aidl_interface::aidl::android::os::IMmdProcessWritebackCallback::IMmdProcessWritebackCallback;
+use mmd_aidl_interface::aidl::android::os::IMmdProcessWritebackCallback::WritebackStatus::WritebackStatus;
 use mmd_android::atom::create_default_maintenance_atom;
 use mmd_android::atom::update_recompress_metrics;
 use mmd_android::atom::update_writeback_metrics;
 use mmd_android::properties::BoolProp;
 use mmd_android::properties::SecondsProp;
 use mmd_android::properties::U64Prop;
-use nix::sys::stat::fstat;
 use statslog_rust::zram_maintenance_executed::ZramMaintenanceExecuted;
 
 use crate::ZramContext;
@@ -64,34 +60,38 @@ use crate::DEFAULT_ZRAM_WRITEBACK_ENABLED;
 
 enum WorkItem {
     ZramMaintenance,
-    Writeback { pidfd: OwnedFd },
-}
-
-pub struct MmdServiceCallbackState {
-    cb: binder::Strong<dyn IMmdCallback>,
-    death_recipient: DeathRecipient,
+    Writeback { pidfd: OwnedFd, cb: binder::Strong<dyn IMmdProcessWritebackCallback> },
 }
 
 pub struct MmdService<Z: SysfsZramApi, T: TimeApi> {
     ctx: Arc<Mutex<ZramContext<Z, T>>>,
-    pending_work: Arc<(Mutex<VecDeque<WorkItem>>, Condvar)>,
+    work_queue: Option<Sender<WorkItem>>,
     supports_process_memory_ops: bool,
-    cb_state: Arc<Mutex<Option<MmdServiceCallbackState>>>,
+}
+
+fn invoke_process_writeback_callback(
+    cb: &binder::Strong<dyn IMmdProcessWritebackCallback>,
+    status: WritebackStatus,
+    bytes_written: i64,
+) {
+    if let Err(err) = cb.onProcessMemoryWritebackComplete(status, bytes_written) {
+        warn!("Process memory writeback complete callback failed {:?}", err);
+    }
 }
 
 impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> MmdService<Z, T> {
     pub fn new(ctx: Arc<Mutex<ZramContext<Z, T>>>) -> Self {
-        let pending_work = Arc::new((Mutex::new(VecDeque::new()), Condvar::new()));
-        let cb_state = Arc::new(Mutex::new(None));
+        let sender = if mmd_flags::mmd_per_process_writeback() {
+            let (sender, receiver) = channel();
 
-        if mmd_flags::mmd_per_process_writeback() {
             // Spawn and detach a worker thread. The service will live for the
             // duration of the process, so joining isn't necessary.
             let ctx_ref = ctx.clone();
-            let pending_work_ref = pending_work.clone();
-            let cb_state_ref = cb_state.clone();
-            let _ = thread::spawn(|| do_work(ctx_ref, pending_work_ref, cb_state_ref));
-        }
+            let _ = thread::spawn(|| do_work(ctx_ref, receiver));
+            Some(sender)
+        } else {
+            None
+        };
 
         let supports_process_memory_ops = ctx
             .lock()
@@ -99,30 +99,18 @@ impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> MmdService<Z, T> {
             .zram_writeback
             .as_ref()
             .is_some_and(|z| z.supports_process_memory_ops());
-        Self { ctx, pending_work, supports_process_memory_ops, cb_state }
+        Self { ctx, work_queue: sender, supports_process_memory_ops }
     }
 }
 
 impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> Interface for MmdService<Z, T> {}
 
-fn pidfd_equality(pidfd1: &OwnedFd, pidfd2: &OwnedFd) -> bool {
-    let stat1 = fstat(pidfd1.as_raw_fd());
-    let stat2 = fstat(pidfd2.as_raw_fd());
-    match (stat1, stat2) {
-        (Ok(stat1), Ok(stat2)) => stat1.st_dev == stat2.st_dev && stat1.st_ino == stat2.st_ino,
-        (e1, e2) => {
-            error!("Failed to identify pidfd {:?} {:?}", e1, e2);
-            false
-        }
-    }
-}
-
 impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> IMmd for MmdService<Z, T> {
     fn doZramMaintenanceAsync(&self) -> BinderResult<()> {
-        if mmd_flags::mmd_per_process_writeback() {
-            let mut work_items = self.pending_work.0.lock().expect("mmd aborts on panics");
-            work_items.push_back(WorkItem::ZramMaintenance);
-            self.pending_work.1.notify_one();
+        if let Some(work_queue) = &self.work_queue {
+            if let Err(err) = work_queue.send(WorkItem::ZramMaintenance) {
+                error!("Failed to send work item {:?}", err);
+            }
         } else {
             do_zram_maintenance_and_stats::<Z, T>(&self.ctx);
         }
@@ -134,119 +122,75 @@ impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> IMmd for MmdService<Z, T> 
         Ok(ctx.zram_writeback.is_some() || ctx.zram_recompression.is_some())
     }
 
-    fn registerCallback(&self, cb: &binder::Strong<dyn IMmdCallback>) -> BinderResult<()> {
-        let mut cb_state = self.cb_state.lock().expect("mmd aborts on panics");
-
-        // Handle the case where the new registration shows up
-        // before the death recipient executes.
-        if let Some(cb_state) = cb_state.as_mut() {
-            if cb_state.cb.as_binder().ping_binder().is_ok() {
-                return Err(BinderStatus::new_exception_str(
-                    binder::ExceptionCode::ILLEGAL_STATE,
-                    Some("callback already registered"),
-                ));
-            }
-            if let Err(e) = cb_state.cb.as_binder().unlink_to_death(&mut cb_state.death_recipient) {
-                error!("Failed to unlink binder: {:?}", e);
-            }
-        };
-
-        let cb_state_ref = self.cb_state.clone();
-        let cb_ref = cb.clone();
-        let mut new_cb_state = MmdServiceCallbackState {
-            cb: cb.clone(),
-            death_recipient: DeathRecipient::new(move || {
-                let mut cb_state = cb_state_ref.lock().expect("mmd aborts on panics");
-                // Clear state if this death recipient's callback is still the
-                // state's current callback. The extra check is done to prevent
-                // races with new callback registration.
-                if cb_state.as_ref().is_some_and(|cb_state| cb_state.cb == cb_ref) {
-                    *cb_state = None
-                }
-            }),
-        };
-        cb.as_binder().link_to_death(&mut new_cb_state.death_recipient)?;
-        *cb_state = Some(new_cb_state);
-        Ok(())
-    }
-
     fn supportsProcessMemoryZramOps(&self) -> BinderResult<bool> {
         Ok(self.supports_process_memory_ops)
     }
 
-    fn asyncWritebackProcessZramMemory(&self, pidfd: &ParcelFileDescriptor) -> BinderResult<bool> {
+    fn asyncWritebackProcessZramMemory(
+        &self,
+        pidfd: &ParcelFileDescriptor,
+        cb: &binder::Strong<dyn IMmdProcessWritebackCallback>,
+    ) -> BinderResult<()> {
         if !self.supports_process_memory_ops
             || !BoolProp::ZramWritebackEnabled.get(DEFAULT_ZRAM_WRITEBACK_ENABLED)
         {
-            return Err(BinderStatus::new_exception_str(
-                binder::ExceptionCode::UNSUPPORTED_OPERATION,
-                Some("writeback not supported"),
-            ));
+            invoke_process_writeback_callback(cb, WritebackStatus::FAILURE_UNSUPPORTED, 0);
+            return Ok(());
+        };
+        let Some(work_queue) = &self.work_queue else {
+            invoke_process_writeback_callback(cb, WritebackStatus::FAILURE_UNSUPPORTED, 0);
+            return Ok(());
         };
         // The rust bindings don't give us ownership of the pidfd, so we
         // need to clone it before queuing the async work.
         let pidfd = match pidfd.as_ref().try_clone() {
             Ok(pidfd) => pidfd,
             Err(err) => {
-                error!("Failed to clone pidfd: {:?}", err);
-                return Ok(false);
+                warn!("failed to clone pidfd {:?}", err);
+                invoke_process_writeback_callback(cb, WritebackStatus::FAILURE_OTHER, 0);
+                return Ok(());
             }
         };
 
-        let mut work_items = self.pending_work.0.lock().expect("mmd aborts on panic");
-        for work_item in work_items.iter() {
-            if let WorkItem::Writeback { pidfd: pending } = work_item {
-                if pidfd_equality(&pidfd, pending) {
-                    return Ok(false);
-                }
-            }
+        if let Err(err) = work_queue.send(WorkItem::Writeback { pidfd, cb: cb.clone() }) {
+            error!("Failed to send work item {:?}", err);
+            invoke_process_writeback_callback(cb, WritebackStatus::FAILURE_OTHER, 0);
         }
-
-        work_items.push_back(WorkItem::Writeback { pidfd });
-        self.pending_work.1.notify_one();
-
-        Ok(true)
+        Ok(())
     }
 }
 
 fn do_work<Z: SysfsZramApi, T: TimeApi>(
     ctx: Arc<Mutex<ZramContext<Z, T>>>,
-    pending_work: Arc<(Mutex<VecDeque<WorkItem>>, Condvar)>,
-    cb_state: Arc<Mutex<Option<MmdServiceCallbackState>>>,
+    work_queue: Receiver<WorkItem>,
 ) {
     loop {
-        let mut work_items = pending_work.0.lock().expect("mmd aborts on panics");
-        while work_items.is_empty() {
-            work_items = pending_work.1.wait(work_items).expect("mmd aborts on panics");
-        }
-        let work_item = work_items.pop_front().expect("work disappeared");
+        let work_item = match work_queue.recv() {
+            Ok(work_item) => work_item,
+            Err(err) => {
+                error!("Error receiving zram work item {:?}", err);
+                return;
+            }
+        };
         match work_item {
             WorkItem::ZramMaintenance => do_zram_maintenance_and_stats::<Z, T>(&ctx),
-            WorkItem::Writeback { pidfd } => {
-                let status = match handle_zram_process_writeback::<Z, T>(&ctx, &pidfd) {
-                    Ok(()) => WritebackStatus::SUCCESS,
-                    Err(Some(ZramWritebackError::WritebackNoSpace)) => {
-                        WritebackStatus::FAILURE_DEVICE_FULL
-                    }
-                    // For errors other than WritebackNoSpace, there's no particular actions
-                    // the client can take, so just log and propagate a generic failure.
-                    Err(err) => {
-                        if err.is_some() {
-                            info!("Process writeback failed due to {:?}", err);
+            WorkItem::Writeback { pidfd, cb } => {
+                let (status, bytes_written) =
+                    match handle_zram_process_writeback::<Z, T>(&ctx, &pidfd) {
+                        Ok(bytes_written) => (WritebackStatus::SUCCESS, bytes_written as i64),
+                        Err(Some(ZramWritebackError::WritebackNoSpace)) => {
+                            (WritebackStatus::FAILURE_DEVICE_FULL, 0)
                         }
-                        WritebackStatus::FAILURE_OTHER
-                    }
-                };
-                let Some(ref cb_state) = *cb_state.lock().expect("mmd aborts on panics") else {
-                    info!("process memory writeback with no callback");
-                    continue;
-                };
-                if let Err(e) = cb_state
-                    .cb
-                    .onProcessMemoryWritebackComplete(&ParcelFileDescriptor::new(pidfd), status)
-                {
-                    warn!("Process memory writeback complete callback failed {:?}", e);
-                }
+                        // For errors other than WritebackNoSpace, there's no particular actions
+                        // the client can take, so just log and propagate a generic failure.
+                        Err(err) => {
+                            if err.is_some() {
+                                info!("Process writeback failed due to {:?}", err);
+                            }
+                            (WritebackStatus::FAILURE_OTHER, 0)
+                        }
+                    };
+                invoke_process_writeback_callback(&cb, status, bytes_written)
             }
         }
     }
@@ -435,7 +379,7 @@ fn handle_zram_writeback<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
 fn handle_zram_process_writeback<Z: SysfsZramApi, T: TimeApi>(
     ctx: &Arc<Mutex<ZramContext<Z, T>>>,
     pidfd: &OwnedFd,
-) -> Result<(), Option<ZramWritebackError>> {
+) -> Result<u64, Option<ZramWritebackError>> {
     let Some(params) = load_zram_writeback_params() else {
         info!("writeback disabled mid-operation");
         return Err(None);

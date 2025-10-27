@@ -475,7 +475,7 @@ impl ZramWriteback {
         stats: &Stats,
         now: BootTime,
         pidfd: &OwnedFd,
-    ) -> Result<()> {
+    ) -> Result<u64> {
         let writeback_limit = self.update_writeback_limit::<Z>(params, stats, now, None)?;
         if writeback_limit == Some(0) {
             return Err(Error::WritebackDailyLimitExceeded);
@@ -488,7 +488,7 @@ impl ZramWriteback {
             Ok(written_bytes) => {
                 let written_pages = written_bytes / self.page_size;
                 self.history.record(written_pages, now);
-                Ok(())
+                Ok(written_bytes)
             }
             Err(err) => {
                 let remaining_writeback_limit = load_effective_writeback_limit::<Z>(params);

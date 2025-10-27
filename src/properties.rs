@@ -248,36 +248,26 @@ fn read<T: FromStr>(flag_name: &str) -> Option<T> {
 mod tests {
     use super::*;
 
+    // We don't know what device these tests will run on, so we can't say what the
+    // properties will be. Just check they don't crash.
+
     #[test]
-    fn bool_prop_from_default() {
-        // We can't test system properties directly. Just a unit test for
-        // default value.
-        assert!(BoolProp::ZramWritebackEnabled.get(true));
-        assert!(!BoolProp::ZramWritebackEnabled.get(false));
+    fn bool_prop() {
+        BoolProp::ZramWritebackEnabled.get(true);
     }
 
     #[test]
-    fn u64_prop_from_default() {
-        // We can't test system properties directly. Just a unit test for
-        // default value.
-        assert_eq!(U64Prop::ZramWritebackMinBytes.get(12345), 12345);
+    fn u64_prop() {
+        U64Prop::ZramWritebackMinBytes.get(12345);
     }
 
     #[test]
-    fn seconds_prop_from_default() {
-        // We can't test system properties directly. Just a unit test for
-        // default value.
-        assert_eq!(
-            SecondsProp::ZramWritebackBackoff.get(Duration::from_secs(12345)),
-            Duration::from_secs(12345)
-        );
+    fn seconds_prop() {
+        SecondsProp::ZramWritebackBackoff.get(Duration::from_secs(12345));
     }
 
     #[test]
-    fn string_prop_from_default() {
-        // We can't test system properties directly. Just a unit test for
-        // default value.
-        assert_eq!(StringProp::ZramSize.get("1%"), "1%");
-        assert_eq!(StringProp::ZramSize.get(&1024), "1024");
+    fn string_prop() {
+        StringProp::ZramSize.get("1%");
     }
 }

@@ -3,5 +3,10 @@
     {
       "name": "libmmd_unit_tests"
     }
+  ],
+  "postsubmit": [
+    {
+      "name": "libmmd_android_test"
+    }
   ]
 }
