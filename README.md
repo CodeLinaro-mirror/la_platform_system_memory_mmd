@@ -83,9 +83,11 @@ using below system properties:
     Default = `true`.
 *   `mmd.zram.writeback.huge_idle_enabled`: whether to enable HUGE_IDLE page
     writeback. Default = `true`.
-*   `mmd.zram.writeback.min_bytes`: minimum bytes to write back in 1 round.
+*   `mmd.zram.writeback.min_bytes`: minimum bytes to write back in 1 round of
+    idle writeback.
     Default = `5242880` (5 MiB).
-*   `mmd.zram.writeback.max_bytes`: maximum bytes to write back in 1 round.
+*   `mmd.zram.writeback.max_bytes`: maximum bytes to write back in 1 round of
+    idle writeback.
     Default = `314572800` (300 MiB).
 *   `mmd.zram.writeback.max_bytes_per_day`: maximum bytes to write back in 1
     day. Default = `1073741824` (1 GiB).
