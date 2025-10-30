@@ -482,10 +482,11 @@ impl ZramWriteback {
         }
 
         let per_process_ioctls = self.per_process_ioctls.as_ref().expect("inconsistent checks");
-        let written_pages = per_process_ioctls.writeback(pidfd);
+        let written_bytes = per_process_ioctls.writeback(pidfd);
 
-        match written_pages {
-            Ok(written_pages) => {
+        match written_bytes {
+            Ok(written_bytes) => {
+                let written_pages = written_bytes / self.page_size;
                 self.history.record(written_pages, now);
                 Ok(())
             }
