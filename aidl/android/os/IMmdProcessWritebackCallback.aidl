@@ -44,6 +44,7 @@ interface IMmdProcessWritebackCallback {
      * Callback invoked when a zram writeback operation completes.
      *
      * @param status is a code specifying the completion status of the operation.
+     * @param bytesWritten is the number of bytes written to the backing device.
      */
-    oneway void onProcessMemoryWritebackComplete(WritebackStatus status);
+    oneway void onProcessMemoryWritebackComplete(WritebackStatus status, long bytesWritten);
 }

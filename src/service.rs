@@ -72,8 +72,9 @@ pub struct MmdService<Z: SysfsZramApi, T: TimeApi> {
 fn invoke_process_writeback_callback(
     cb: &binder::Strong<dyn IMmdProcessWritebackCallback>,
     status: WritebackStatus,
+    bytes_written: i64,
 ) {
-    if let Err(err) = cb.onProcessMemoryWritebackComplete(status) {
+    if let Err(err) = cb.onProcessMemoryWritebackComplete(status, bytes_written) {
         warn!("Process memory writeback complete callback failed {:?}", err);
     }
 }
@@ -133,11 +134,11 @@ impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> IMmd for MmdService<Z, T> 
         if !self.supports_process_memory_ops
             || !BoolProp::ZramWritebackEnabled.get(DEFAULT_ZRAM_WRITEBACK_ENABLED)
         {
-            invoke_process_writeback_callback(cb, WritebackStatus::FAILURE_UNSUPPORTED);
+            invoke_process_writeback_callback(cb, WritebackStatus::FAILURE_UNSUPPORTED, 0);
             return Ok(());
         };
         let Some(work_queue) = &self.work_queue else {
-            invoke_process_writeback_callback(cb, WritebackStatus::FAILURE_UNSUPPORTED);
+            invoke_process_writeback_callback(cb, WritebackStatus::FAILURE_UNSUPPORTED, 0);
             return Ok(());
         };
         // The rust bindings don't give us ownership of the pidfd, so we
@@ -146,14 +147,14 @@ impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> IMmd for MmdService<Z, T> 
             Ok(pidfd) => pidfd,
             Err(err) => {
                 warn!("failed to clone pidfd {:?}", err);
-                invoke_process_writeback_callback(cb, WritebackStatus::FAILURE_OTHER);
+                invoke_process_writeback_callback(cb, WritebackStatus::FAILURE_OTHER, 0);
                 return Ok(());
             }
         };
 
         if let Err(err) = work_queue.send(WorkItem::Writeback { pidfd, cb: cb.clone() }) {
             error!("Failed to send work item {:?}", err);
-            invoke_process_writeback_callback(cb, WritebackStatus::FAILURE_OTHER);
+            invoke_process_writeback_callback(cb, WritebackStatus::FAILURE_OTHER, 0);
         }
         Ok(())
     }
@@ -174,21 +175,22 @@ fn do_work<Z: SysfsZramApi, T: TimeApi>(
         match work_item {
             WorkItem::ZramMaintenance => do_zram_maintenance_and_stats::<Z, T>(&ctx),
             WorkItem::Writeback { pidfd, cb } => {
-                let status = match handle_zram_process_writeback::<Z, T>(&ctx, &pidfd) {
-                    Ok(()) => WritebackStatus::SUCCESS,
-                    Err(Some(ZramWritebackError::WritebackNoSpace)) => {
-                        WritebackStatus::FAILURE_DEVICE_FULL
-                    }
-                    // For errors other than WritebackNoSpace, there's no particular actions
-                    // the client can take, so just log and propagate a generic failure.
-                    Err(err) => {
-                        if err.is_some() {
-                            info!("Process writeback failed due to {:?}", err);
+                let (status, bytes_written) =
+                    match handle_zram_process_writeback::<Z, T>(&ctx, &pidfd) {
+                        Ok(bytes_written) => (WritebackStatus::SUCCESS, bytes_written as i64),
+                        Err(Some(ZramWritebackError::WritebackNoSpace)) => {
+                            (WritebackStatus::FAILURE_DEVICE_FULL, 0)
                         }
-                        WritebackStatus::FAILURE_OTHER
-                    }
-                };
-                invoke_process_writeback_callback(&cb, status)
+                        // For errors other than WritebackNoSpace, there's no particular actions
+                        // the client can take, so just log and propagate a generic failure.
+                        Err(err) => {
+                            if err.is_some() {
+                                info!("Process writeback failed due to {:?}", err);
+                            }
+                            (WritebackStatus::FAILURE_OTHER, 0)
+                        }
+                    };
+                invoke_process_writeback_callback(&cb, status, bytes_written)
             }
         }
     }
@@ -377,7 +379,7 @@ fn handle_zram_writeback<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
 fn handle_zram_process_writeback<Z: SysfsZramApi, T: TimeApi>(
     ctx: &Arc<Mutex<ZramContext<Z, T>>>,
     pidfd: &OwnedFd,
-) -> Result<(), Option<ZramWritebackError>> {
+) -> Result<u64, Option<ZramWritebackError>> {
     let Some(params) = load_zram_writeback_params() else {
         info!("writeback disabled mid-operation");
         return Err(None);
