@@ -15,11 +15,9 @@
 //! This module defines block device utilities used for mmd.
 
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::path::PathBuf;
 
-use log::debug;
+use rustutils::android::rootdev;
 
 /// Error from block device operations.
 #[derive(Debug, thiserror::Error)]
@@ -27,15 +25,12 @@ pub enum BlockDeviceError {
     /// Failed to perform an IO operation on some block device file
     #[error("failed to perform IOs on a block device file: {0}")]
     DeviceFileIo(#[from] std::io::Error),
-    /// Failed to get input file metadata
-    #[error("failed to get input file metadata: {0}")]
-    InputFileMetadata(std::io::Error),
     /// Failed to parse device queue depth
     #[error("failed to parse device queue depth: {0}")]
     ParseDeviceQueueDepth(#[from] std::num::ParseIntError),
-    /// Block dev path is invalid
-    #[error("block device path {0} is invalid: {1}")]
-    InvalidBlockDevicePath(PathBuf, String),
+    /// Failed to determine rootdev
+    #[error("failed to determine rootdev: {0}")]
+    Rootdev(#[from] rootdev::Error),
 }
 
 type Result<T> = std::result::Result<T, BlockDeviceError>;
@@ -64,7 +59,7 @@ fn configure_block_device_queue_depth_with_sysfs(
     file_path: &Path,
     sysfs_path: &str,
 ) -> Result<()> {
-    let file_backing_device = find_backing_block_device(file_path, sysfs_path)?;
+    let file_backing_device = rootdev::find_backing_block_device(file_path, sysfs_path, true)?;
 
     let backing_device_queue_depth =
         fs::read_to_string(format!("{sysfs_path}/class/block/{file_backing_device}/mq/0/nr_tags"))?;
@@ -77,98 +72,10 @@ fn configure_block_device_queue_depth_with_sysfs(
     Ok(())
 }
 
-/// For file `file_path`, retrieve the block device backing the filesystem on
-/// which the file exists.
-fn find_backing_block_device(file_path: &Path, sysfs_path: &str) -> Result<String> {
-    let mut device_name = get_block_device_name(file_path, sysfs_path)?;
-    debug!("{file_path:?} is backed by {device_name}");
-
-    while let Some(parent_device) = get_parent_block_device(&device_name, sysfs_path)? {
-        debug!("{device_name} -> {parent_device}");
-        device_name = parent_device;
-    }
-
-    device_name = partition_parent(&device_name, sysfs_path)?;
-    debug!("Partition parent: {device_name}");
-
-    Ok(device_name)
-}
-
-/// Get immediate block device name backing `file_path`.
-///
-/// By following the symlink `/sys/dev/block/{major}:{minor}` to the actual device path.
-fn get_block_device_name(file_path: &Path, sysfs_path: &str) -> Result<String> {
-    let devnum =
-        fs::metadata(file_path).map_err(BlockDeviceError::InputFileMetadata)?.dev() as libc::dev_t;
-    // TODO: b/388993276 - Use nix::sys::stat::major|minor once they are configured to be built for Android.
-    let (major, minor) = (libc::major(devnum), libc::minor(devnum));
-    debug!("{file_path:?} device numbers: {major}:{minor}");
-    let device_path = std::fs::canonicalize(format!("{sysfs_path}/dev/block/{major}:{minor}"))?;
-    Ok(device_path
-        .file_name()
-        .ok_or_else(|| {
-            BlockDeviceError::InvalidBlockDevicePath(
-                device_path.clone(),
-                "block device real path doesn't have a file name".to_string(),
-            )
-        })?
-        .to_str()
-        .ok_or_else(|| {
-            BlockDeviceError::InvalidBlockDevicePath(
-                device_path.clone(),
-                "block device name is not valid Unicode".to_string(),
-            )
-        })?
-        .to_string())
-}
-
-/// Returns a parent block device of a dm device with the given name.
-///
-/// None will be returned if:
-///  * Given path doesn't correspond to a dm device.
-///  * A dm device is based on top of more than one block devices.
-fn get_parent_block_device(device_name: &str, sysfs_path: &str) -> std::io::Result<Option<String>> {
-    if !device_name.starts_with("dm-") {
-        // Reached bottom of the device mapper stack.
-        return Ok(None);
-    }
-    let mut sub_device_name = None;
-    for entry in fs::read_dir(format!("{sysfs_path}/block/{device_name}/slaves"))? {
-        let entry = entry?;
-        if entry.file_type()?.is_symlink() {
-            if sub_device_name.is_some() {
-                // Too many slaves. Returning None to be consistent with fs_mgr's libdm implementation:
-                // https://cs.android.com/android/platform/superproject/main/+/main:system/core/fs_mgr/libdm/dm.cpp;l=677-678;drc=2bd1c1b20871bcf4ef4660beaa218f2c2bce4630
-                return Ok(None);
-            }
-            sub_device_name = Some(entry.file_name().to_string_lossy().to_string());
-        }
-    }
-    Ok(sub_device_name)
-}
-
-/// Returns the parent device of a partition.
-///
-/// Converts e.g. "sda26" into "sda".
-fn partition_parent(device_name: &str, sysfs_path: &str) -> std::io::Result<String> {
-    for entry in fs::read_dir(format!("{sysfs_path}/class/block"))? {
-        let name = entry?.file_name();
-        let name = name.to_string_lossy();
-
-        if name.starts_with('.') {
-            continue;
-        }
-
-        if fs::exists(format!("{sysfs_path}/class/block/{name}/{device_name}"))? {
-            return Ok(name.to_string());
-        }
-    }
-    Ok(device_name.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::symlink;
+    use std::os::unix::fs::MetadataExt;
 
     use tempfile::tempdir;
     use tempfile::TempDir;
@@ -215,59 +122,6 @@ mod tests {
             }
             tempdir
         }
-    }
-
-    #[test]
-    fn find_backing_block_device_simple() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let fake_fs = FakeFs::build(&[
-            FakeFs::Dir("/sys/devices/platform/block/vda/"),
-            FakeFs::Symlink("/sys/class/block/vda", "/sys/devices/platform/block/vda/"),
-            FakeFs::BackingDevice(file.path(), "/sys/devices/platform/block/vda"),
-        ]);
-
-        assert_eq!(
-            find_backing_block_device(file.path(), fake_fs.path().join("sys").to_str().unwrap())
-                .unwrap(),
-            "vda"
-        );
-    }
-
-    #[test]
-    fn find_backing_block_device_device_mapper() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let fake_fs = FakeFs::build(&[
-            FakeFs::Dir("/sys/devices/platform/block/vda/"),
-            FakeFs::Dir("/sys/devices/virtual/block/dm-0/"),
-            FakeFs::Dir("/sys/devices/virtual/block/dm-7/"),
-            FakeFs::Symlink("/sys/block/dm-0/slaves/vda", "/sys/devices/platform/block/vda"),
-            FakeFs::Symlink("/sys/block/dm-7/slaves/dm-0", "/sys/devices/virtual/block/dm-0"),
-            FakeFs::Symlink("/sys/class/block/vda", "/sys/devices/platform/block/vda"),
-            FakeFs::BackingDevice(file.path(), "/sys/devices/virtual/block/dm-7"),
-        ]);
-
-        assert_eq!(
-            find_backing_block_device(file.path(), fake_fs.path().join("sys").to_str().unwrap())
-                .unwrap(),
-            "vda"
-        );
-    }
-
-    #[test]
-    fn find_backing_block_device_parent_partition() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let fake_fs = FakeFs::build(&[
-            FakeFs::Dir("/sys/devices/platform/block/vda/vda2"),
-            FakeFs::Symlink("/sys/class/block/vda", "/sys/devices/platform/block/vda"),
-            FakeFs::Symlink("/sys/class/block/vda2", "/sys/devices/platform/block/vda/vda2"),
-            FakeFs::BackingDevice(file.path(), "/sys/devices/platform/block/vda/vda2"),
-        ]);
-
-        assert_eq!(
-            find_backing_block_device(file.path(), fake_fs.path().join("sys").to_str().unwrap())
-                .unwrap(),
-            "vda"
-        );
     }
 
     #[test]
