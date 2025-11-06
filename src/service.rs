@@ -385,19 +385,11 @@ fn handle_zram_process_writeback<Z: SysfsZramApi, T: TimeApi>(
         return Err(None);
     };
 
-    let stats = match load_zram_writeback_stats::<Z>() {
-        Ok(v) => v,
-        Err(e) => {
-            error!("failed to load zram writeback stats: {:?}", e);
-            return Err(None);
-        }
-    };
-
     let mut ctx = ctx.lock().expect("mmd aborts on panics");
     ctx.zram_writeback
         .as_mut()
         .expect("writeback disappeared")
-        .writeback_process_zram_memory::<Z>(&params, &stats, T::get_boot_time(), pidfd)
+        .writeback_process_zram_memory::<Z>(&params, T::get_boot_time(), pidfd)
         .map_err(Some)
 }
 
