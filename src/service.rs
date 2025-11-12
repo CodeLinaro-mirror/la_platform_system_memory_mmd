@@ -345,24 +345,24 @@ fn handle_zram_writeback<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
 
     match result {
         Ok(details) => {
-            let total_written_pages = details
+            let total_written_pages_4k = details
                 .huge_idle
-                .written_pages
-                .saturating_add(details.idle.written_pages)
-                .saturating_add(details.huge.written_pages);
-            if total_written_pages > 0 {
+                .written_pages_4k
+                .saturating_add(details.idle.written_pages_4k)
+                .saturating_add(details.huge.written_pages_4k);
+            if total_written_pages_4k > 0 {
                 info!(
                     "zram writeback: huge_idle: {} pages, idle: {} pages, huge: {} pages",
-                    details.huge_idle.written_pages,
-                    details.idle.written_pages,
-                    details.huge.written_pages
+                    details.huge_idle.written_pages_4k,
+                    details.idle.written_pages_4k,
+                    details.huge.written_pages_4k
                 );
             }
             // If there is no limit or if we managed to write everything without hitting the
             // limit, it means there are no idle pages left in zram. If we did hit the limit,
             // it means there is no idle pages remaining because mmd always write back huge pages last.
-            details.limit.is_none_or(|limit| limit.actual_pages != total_written_pages)
-                || details.huge.written_pages > 0
+            details.limit.is_none_or(|limit| limit.actual_pages_4k != total_written_pages_4k)
+                || details.huge.written_pages_4k > 0
         }
         Err(ZramWritebackError::BackoffTime)
         | Err(ZramWritebackError::Limit)
@@ -416,7 +416,7 @@ fn load_zram_writeback_stats<Z: SysfsZramApi>() -> anyhow::Result<mmd::zram::wri
     let bd_stat = mmd::zram::stats::ZramBdStat::load::<Z>().context("load bd_stat")?;
     Ok(mmd::zram::writeback::Stats {
         orig_data_size: mm_stat.orig_data_size,
-        current_writeback_pages: bd_stat.bd_count_pages,
+        current_writeback_pages_4k: bd_stat.bd_count_pages_4k,
     })
 }
 
