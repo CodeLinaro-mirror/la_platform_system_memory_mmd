@@ -57,3 +57,6 @@ on property:mmd.enabled_aconfig=true
 on property:mmd.setup_complete=true
     # Start mmd service after zram is set up.
     enable mmd
+
+on property:mmd.setup_complete=true && property:mmd.zram.writeback.use_nr_tags_prop=true && property:mmd.zram.writeback.nr_tags=*
+    exec_background - root mmd system -- /system/bin/mmd_setup --configure-queue-depth

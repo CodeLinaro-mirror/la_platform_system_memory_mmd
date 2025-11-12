@@ -66,6 +66,9 @@ pub enum BoolProp {
     ZramWritebackHugeEnabled,
     /// Whether zram writeback limit should be enabled.
     ZramWritebackLimitEnabled,
+    /// Whether to use the mmd.zram.writeback.nr_tags to initialize the
+    /// writeback device's queue depth.
+    ZramWritebackUseNrTagsProp,
     /// Whether zram recompression should be enabled.
     ZramRecompressionEnabled,
     /// Whether zram recompression of huge idle pages should be enabled.
@@ -84,6 +87,7 @@ impl BoolProp {
             Self::ZramWritebackIdleEnabled => "zram.writeback.idle.enabled",
             Self::ZramWritebackLimitEnabled => "zram.writeback.limit.enabled",
             Self::ZramWritebackHugeEnabled => "zram.writeback.huge.enabled",
+            Self::ZramWritebackUseNrTagsProp => "zram.writeback.use_nr_tags_prop",
             Self::ZramRecompressionEnabled => "zram.recompression.enabled",
             Self::ZramRecompressionHugeIdleEnabled => "zram.recompression.huge_idle.enabled",
             Self::ZramRecompressionIdleEnabled => "zram.recompression.idle.enabled",
@@ -116,6 +120,8 @@ pub enum U64Prop {
     ZramRecompressionThresholdBytes,
     /// Minimum free disk space in MiB required to set up the writeback device.
     ZramWritebackMinFreeSpaceMib,
+    /// The vendor configured nr_tags of the block device backing zram writeback.
+    ZramWritebackNrTags,
 }
 
 impl U64Prop {
@@ -126,6 +132,7 @@ impl U64Prop {
             Self::ZramWritebackMaxBytesPerDay => "zram.writeback.max_bytes_per_day",
             Self::ZramRecompressionThresholdBytes => "zram.recompression.threshold_bytes",
             Self::ZramWritebackMinFreeSpaceMib => "zram.writeback.min_free_space_mib",
+            Self::ZramWritebackNrTags => "zram.writeback.nr_tags",
         }
     }
 

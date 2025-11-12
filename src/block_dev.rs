@@ -72,6 +72,17 @@ fn configure_block_device_queue_depth_with_sysfs(
     Ok(())
 }
 
+/// Configures the given device's queue depth.
+pub fn configure_block_device_queue_depth_from_value(
+    device_name: &str,
+    backing_device_queue_depth: u64,
+) -> Result<()> {
+    Ok(fs::write(
+        format!("/sys/class/block/{device_name}/queue/nr_requests"),
+        backing_device_queue_depth.to_string(),
+    )?)
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::symlink;
