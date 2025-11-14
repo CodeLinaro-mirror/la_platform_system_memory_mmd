@@ -81,7 +81,7 @@ fn invoke_process_writeback_callback(
 
 impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> MmdService<Z, T> {
     pub fn new(ctx: Arc<Mutex<ZramContext<Z, T>>>) -> Self {
-        let sender = if mmd_flags::mmd_per_process_writeback() {
+        let sender = if am_flags::enable_zram_writeback() {
             let (sender, receiver) = channel();
 
             // Spawn and detach a worker thread. The service will live for the
