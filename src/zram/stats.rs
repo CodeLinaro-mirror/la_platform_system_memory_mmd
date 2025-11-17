@@ -64,23 +64,23 @@ pub struct ZramMmStat {
     /// metadata overhead, allocated for this disk. So, allocator space efficiency can be calculated
     /// using compr_data_size and this statistic. Unit: bytes
     pub mem_used_total: u64,
-    /// The maximum amount of memory ZRAM can use to store The compressed data.
+    /// The maximum amount of memory ZRAM can use to store the compressed data. Unit: bytes
     pub mem_limit: u32,
     /// The maximum amount of memory zram have consumed to store the data.
     ///
     /// In zram_drv.h we define max_used_pages as atomic_long_t which could be negative, but
-    /// negative value does not make sense for the variable.
+    /// negative value does not make sense for the variable. Unit: bytes
     pub mem_used_max: i64,
     /// The number of same element filled pages written to this disk. No memory is allocated for
-    /// such pages.
+    /// such pages. Unit: OS page size
     pub same_pages: u64,
     /// The number of pages freed during compaction.
     pub pages_compacted: u32,
     /// The number of incompressible pages.
-    /// Start supporting from v4.19.
+    /// Start supporting from v4.19. Unit: OS page size
     pub huge_pages: Option<u64>,
     /// The number of huge pages since zram set up.
-    /// Start supporting from v5.15.
+    /// Start supporting from v5.15. Unit: OS page size
     pub huge_pages_since: Option<u64>,
 }
 
@@ -106,12 +106,12 @@ impl ZramMmStat {
 /// Stats from /sys/block/zram0/bd_stat
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ZramBdStat {
-    /// Size of data written in backing device. Unit: page
-    pub bd_count_pages: u64,
-    /// The number of reads from backing device. Unit: page
-    pub bd_reads_pages: u64,
-    /// The number of writes to backing device. Unit: page
-    pub bd_writes_pages: u64,
+    /// Size of data written in backing device. Unit: 4KB
+    pub bd_count_pages_4k: u64,
+    /// The number of reads from backing device. Unit: 4KB
+    pub bd_reads_pages_4k: u64,
+    /// The number of writes to backing device. Unit: 4KB
+    pub bd_writes_pages_4k: u64,
 }
 
 impl ZramBdStat {
@@ -120,9 +120,9 @@ impl ZramBdStat {
         let contents = Z::read_bd_stat()?;
         let mut values = contents.split_whitespace();
         Ok(ZramBdStat {
-            bd_count_pages: parse_next(&mut values)?,
-            bd_reads_pages: parse_next(&mut values)?,
-            bd_writes_pages: parse_next(&mut values)?,
+            bd_count_pages_4k: parse_next(&mut values)?,
+            bd_reads_pages_4k: parse_next(&mut values)?,
+            bd_writes_pages_4k: parse_next(&mut values)?,
         })
     }
 }
