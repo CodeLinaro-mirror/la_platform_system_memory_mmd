@@ -44,6 +44,12 @@ mmd ZRAM setup can be configured using following system properties:
 *   `mmd.zram.writeback.min_free_space_mib`: minimum free space in MiB that
     needs to be available after the writeback device is set up. Default = `1536`
     (1.5 GiB).
+*   `mmd.zram.writeback.use_nr_tags_prop`: When true, uses the value in
+    `mmd.zram.writeback.nr_tags` to configure the queue depth of the loop device
+    backing zram writeback. This is a workaround for situations where vendor
+    selinux policy cannot be configured to allow mmd to directly read nr_tags
+    of the block device backing /data.
+*   `mmd.zram.writeback.nr_tags`: See `mmd.zram.writeback.use_nr_tags_prop`.
 *   `mmd.zram.recompression.enabled`: whether to enable ZRAM recompression
     feature. Default = `false`.
 *   `mmd.zram.recompression.algorithm`: ZRAM recompression algorithm. Default =
