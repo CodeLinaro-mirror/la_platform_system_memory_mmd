@@ -125,7 +125,7 @@ fn main() {
                 Ok(total_zram_size) => Some(ZramWriteback::new(
                     total_zram_size,
                     zram_writeback_disk_size,
-                    mmd_flags::mmd_per_process_writeback(),
+                    am_flags::enable_zram_writeback(),
                 )),
                 Err(e) => {
                     error!("failed to load total zram size: {e:?}");

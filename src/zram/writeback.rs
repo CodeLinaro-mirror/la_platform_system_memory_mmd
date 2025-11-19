@@ -28,7 +28,6 @@ use std::time::Duration;
 
 use log::warn;
 
-use crate::os::get_page_size;
 use crate::os::MeminfoApi;
 use crate::suspend_history::SuspendHistory;
 use crate::time::BootTime;
@@ -38,6 +37,15 @@ use crate::zram::stats::ZramBdStat;
 use crate::zram::writeback::history::ZramWritebackHistory;
 use crate::zram::writeback::per_process_ioctls::PerProcessIoctls;
 use crate::zram::SysfsZramApi;
+
+/// The size of a zram writeback page in bytes.
+///
+/// The zram kernel module treats page size for writeback as 4KB even if the
+/// physical page size is different (e.g. `/sys/block/zram0/bd_stat`,
+/// `/sys/block/zram0/writeback_limit`).
+///
+/// [ZramWriteback] uses 4KB as the page size for all calculations.
+pub const WRITEBACK_PAGE_SIZE: u64 = 4096;
 
 /// Error from [ZramWriteback].
 #[derive(Debug, thiserror::Error)]
@@ -160,23 +168,23 @@ impl Default for Params {
 pub struct Stats {
     /// orig_data_size of [crate::zram::stats::ZramMmStat].
     pub orig_data_size: u64,
-    /// bd_count_pages of [crate::zram::stats::ZramBdStat].
-    pub current_writeback_pages: u64,
+    /// bd_count_pages of [crate::zram::stats::ZramBdStat]. Unit: 4KB
+    pub current_writeback_pages_4k: u64,
 }
 
 /// The detailed of the writeback limit applied to a zram writeback attempt.
 #[derive(Debug)]
 pub struct WritebackLimitDetails {
     /// Calculated writeback limit pages.
-    pub pages: u64,
+    pub pages_4k: u64,
     /// Writeback daily limit pages. This is calculated from the total written
     /// back page per day.
-    pub daily_pages: u64,
+    pub daily_pages_4k: u64,
     /// The content of /sys/block/zram0/writeback_limit just before starting
     /// zram writeback. This is usually equals to the smaller of limit_pages and
     /// daily_limit_pages unless kernel tweaks the updated writeback_limit
     /// value.
-    pub actual_pages: u64,
+    pub actual_pages_4k: u64,
 }
 
 /// The detailed results of a zram writeback attempt.
@@ -197,7 +205,7 @@ pub struct WritebackDetails {
 #[derive(Debug, Default)]
 pub struct WritebackModeDetails {
     /// Number of pages written back.
-    pub written_pages: u64,
+    pub written_pages_4k: u64,
 }
 
 enum Mode {
@@ -225,9 +233,8 @@ fn load_effective_writeback_limit<Z: SysfsZramApi>(params: &Params) -> Option<u6
 pub struct ZramWriteback {
     history: ZramWritebackHistory,
     last_writeback_at: Option<BootTime>,
-    total_zram_pages: u64,
-    zram_writeback_pages: u64,
-    page_size: u64,
+    total_zram_pages_4k: u64,
+    zram_writeback_pages_4k: u64,
     per_process_ioctls: Option<PerProcessIoctls>,
 }
 
@@ -250,25 +257,9 @@ impl ZramWriteback {
         zram_writeback_size: u64,
         per_process_writeback: bool,
     ) -> Self {
-        Self::new_with_page_size(
-            total_zram_size,
-            zram_writeback_size,
-            get_page_size(),
-            per_process_writeback,
-        )
-    }
-
-    /// Creates a new [ZramWriteback] with a specified page size.
-    pub fn new_with_page_size(
-        total_zram_size: u64,
-        zram_writeback_size: u64,
-        page_size: u64,
-        per_process_writeback: bool,
-    ) -> Self {
-        assert!(page_size != 0);
-        let total_zram_pages = total_zram_size / page_size;
-        let zram_writeback_pages = zram_writeback_size / page_size;
-        assert!(total_zram_pages != 0);
+        let total_zram_pages_4k = total_zram_size / WRITEBACK_PAGE_SIZE;
+        let zram_writeback_pages_4k = zram_writeback_size / WRITEBACK_PAGE_SIZE;
+        assert!(total_zram_pages_4k != 0);
 
         let per_process_ioctls = if per_process_writeback {
             match PerProcessIoctls::try_new() {
@@ -285,9 +276,8 @@ impl ZramWriteback {
         Self {
             history: ZramWritebackHistory::new(),
             last_writeback_at: None,
-            total_zram_pages,
-            zram_writeback_pages,
-            page_size,
+            total_zram_pages_4k,
+            zram_writeback_pages_4k,
             per_process_ioctls,
         }
     }
@@ -304,26 +294,26 @@ impl ZramWriteback {
         }
 
         self.history.cleanup(now);
-        let daily_limit_pages =
-            self.history.calculate_daily_limit(params.max_bytes_per_day / self.page_size, now);
-        let applied_limit_pages = if let Some(limit_pages) = operation_writeback_limit {
-            std::cmp::min(limit_pages, daily_limit_pages)
+        let daily_limit_pages_4k =
+            self.history.calculate_daily_limit(params.max_bytes_per_day / WRITEBACK_PAGE_SIZE, now);
+        let applied_limit_pages_4k = if let Some(limit_pages_4k) = operation_writeback_limit {
+            std::cmp::min(limit_pages_4k, daily_limit_pages_4k)
         } else {
-            daily_limit_pages
+            daily_limit_pages_4k
         };
 
-        if applied_limit_pages == 0 {
+        if applied_limit_pages_4k == 0 {
             return Err(Error::Limit);
         }
-        Z::write_writeback_limit(&applied_limit_pages.to_string())
+        Z::write_writeback_limit(&applied_limit_pages_4k.to_string())
             .map_err(Error::WritebackLimit)?;
         let writeback_limit = load_current_writeback_limit::<Z>()?;
 
         if let Some(metric) = metric {
             metric.limit = Some(WritebackLimitDetails {
-                pages: operation_writeback_limit.unwrap_or(u64::MAX),
-                daily_pages: daily_limit_pages,
-                actual_pages: writeback_limit,
+                pages_4k: operation_writeback_limit.unwrap_or(u64::MAX),
+                daily_pages_4k: daily_limit_pages_4k,
+                actual_pages_4k: writeback_limit,
             });
         }
         Ok(Some(writeback_limit))
@@ -345,9 +335,13 @@ impl ZramWriteback {
         }
 
         let mut details = WritebackDetails::default();
-        let limit_pages = self.calculate_idle_writeback_limit(params, stats);
-        let mut writeback_limit =
-            self.update_writeback_limit::<Z>(params, Some(limit_pages), now, Some(&mut details))?;
+        let limit_pages_4k = self.calculate_idle_writeback_limit(params, stats);
+        let mut writeback_limit = self.update_writeback_limit::<Z>(
+            params,
+            Some(limit_pages_4k),
+            now,
+            Some(&mut details),
+        )?;
 
         if params.huge_idle && writeback_limit.is_none_or(|limit| limit > 0) {
             writeback_limit = self.writeback::<Z, M>(
@@ -386,31 +380,31 @@ impl ZramWriteback {
     // Calculates the limit of a single idle writeback operation based on
     // mmd.zram.writeback.min_bytes and mmd.zram.writeback.max_bytes.
     fn calculate_idle_writeback_limit(&self, params: &Params, stats: &Stats) -> u64 {
-        let min_pages = params.min_bytes / self.page_size;
-        let max_pages = params.max_bytes / self.page_size;
+        let min_pages_4k = params.min_bytes / WRITEBACK_PAGE_SIZE;
+        let max_pages_4k = params.max_bytes / WRITEBACK_PAGE_SIZE;
         // All calculations are performed in basis points, 100 bps = 1.00%. The number of pages
         // allowed to be written back follows a simple linear relationship. The allowable range is
-        // [min_pages, max_pages], and the writeback limit will be the (zram utilization) * the
+        // [min_pages_4k, max_pages_4k], and the writeback limit will be the (zram utilization) * the
         // range, that is, the more zram we're using the more we're going to allow to be written
         // back.
         const BPS: u64 = 100 * 100;
         let zram_utilization_bps =
-            stats.orig_data_size / self.page_size * BPS / self.total_zram_pages;
-        let limit_pages = zram_utilization_bps * max_pages / BPS;
+            stats.orig_data_size / WRITEBACK_PAGE_SIZE * BPS / self.total_zram_pages_4k;
+        let limit_pages_4k = zram_utilization_bps * max_pages_4k / BPS;
 
         // And try to limit it to the approximate number of free backing device pages (if it's
         // less).
-        let free_bd_pages = self.zram_writeback_pages - stats.current_writeback_pages;
-        let limit_pages = std::cmp::min(limit_pages, free_bd_pages);
+        let free_bd_pages_4k = self.zram_writeback_pages_4k - stats.current_writeback_pages_4k;
+        let limit_pages_4k = std::cmp::min(limit_pages_4k, free_bd_pages_4k);
 
-        if limit_pages < min_pages {
-            // Configured to not writeback fewer than configured min_pages.
+        if limit_pages_4k < min_pages_4k {
+            // Configured to not writeback fewer than configured min_pages_4k.
             return 0;
         }
 
         // Finally enforce the limits, we won't even attempt writeback if we cannot writeback at
         // least the min, and we will cap to the max if it's greater.
-        std::cmp::min(limit_pages, max_pages)
+        std::cmp::min(limit_pages_4k, max_pages_4k)
     }
 
     // TODO: b/408364803 - resolve clippy::too_many_arguments.
@@ -450,8 +444,8 @@ impl ZramWriteback {
         let result = Z::writeback(mode);
         let after = ZramBdStat::load::<Z>().map_err(Error::LoadStatsError)?;
 
-        details.written_pages = after.bd_writes_pages - before.bd_writes_pages;
-        self.history.record(details.written_pages, now);
+        details.written_pages_4k = after.bd_writes_pages_4k - before.bd_writes_pages_4k;
+        self.history.record(details.written_pages_4k, now);
 
         let remaining_writeback_limit = load_effective_writeback_limit::<Z>(params);
 
@@ -491,8 +485,8 @@ impl ZramWriteback {
 
         match written_bytes {
             Ok(written_bytes) => {
-                let written_pages = written_bytes / self.page_size;
-                self.history.record(written_pages, now);
+                let written_pages_4k = written_bytes / WRITEBACK_PAGE_SIZE;
+                self.history.record(written_pages_4k, now);
                 Ok(written_bytes)
             }
             Err(err) => {
