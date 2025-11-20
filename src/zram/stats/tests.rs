@@ -175,7 +175,7 @@ fn test_zram_bd_stat() {
 
     assert_eq!(
         ZramBdStat::load::<MockSysfsZramApi>().unwrap(),
-        ZramBdStat { bd_count_pages: 1, bd_reads_pages: 2, bd_writes_pages: 3 }
+        ZramBdStat { bd_count_pages_4k: 1, bd_reads_pages_4k: 2, bd_writes_pages_4k: 3 }
     );
 }
 
