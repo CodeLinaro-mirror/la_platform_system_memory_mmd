@@ -46,6 +46,7 @@ use mmd_android::atom::create_default_setup_atom;
 use mmd_android::atom::update_zram_setup_metrics;
 use mmd_android::block_dev::clear_block_device_scheduler;
 use mmd_android::block_dev::configure_block_device_queue_depth;
+use mmd_android::block_dev::configure_block_device_queue_depth_from_value;
 use mmd_android::properties::is_zram_enabled;
 use mmd_android::properties::BoolProp;
 use mmd_android::properties::StringProp;
@@ -206,11 +207,15 @@ fn setup_zram_writeback() -> Result<(u64, Option<JoinHandle<()>>), WritebackSetu
     }
 
     let device_name_string = device_name.to_string();
-    let join_handle = std::thread::spawn(move || {
-        if let Err(e) = configure_block_device_queue_depth(&device_name_string, "/") {
-            warn!("failed to configure device queue depth: {e:?}");
-        }
-    });
+    let join_handle = if !BoolProp::ZramWritebackUseNrTagsProp.get(false) {
+        Some(std::thread::spawn(move || {
+            if let Err(e) = configure_block_device_queue_depth(&device_name_string, "/") {
+                warn!("failed to configure device queue depth: {e:?}");
+            }
+        }))
+    } else {
+        None
+    };
 
     let device_path_str = device_path
         .to_str()
@@ -225,7 +230,7 @@ fn setup_zram_writeback() -> Result<(u64, Option<JoinHandle<()>>), WritebackSetu
             source: e,
             reason: WritebackSetupResult::WritebackSetupSetWritebackDeviceFail,
         })?;
-    Ok((backing_device_size, Some(join_handle)))
+    Ok((backing_device_size, join_handle))
 }
 
 #[derive(thiserror::Error)]
@@ -424,12 +429,30 @@ fn setup_zram(zram_setup_atom: &mut ZramSetupExecuted) -> anyhow::Result<Option<
     Ok(join_handle)
 }
 
+fn configure_queue_depth() -> anyhow::Result<()> {
+    let backing_dev = SysfsZramApiImpl::read_backing_dev().context("failed to read backing_dev")?;
+    let dev_name = backing_dev.trim().split('/').next_back().context("no device name")?;
+    let queue_depth = U64Prop::ZramWritebackNrTags.get(0);
+    Ok(configure_block_device_queue_depth_from_value(dev_name, queue_depth)?)
+}
+
 fn main() {
     let _init_success = logger::init(
         // TODO: b/376123745 - Update logging level to Info before releasing mmd to avoid logging
         // spams.
         logger::Config::default().with_tag_on_device("mmd").with_max_level(LevelFilter::Trace),
     );
+
+    let cmd = std::env::args().nth(1);
+    if cmd == Some("--configure-queue-depth".to_string()) {
+        if let Err(e) = configure_queue_depth() {
+            error!("Failed to configure queue depth {:?}", e);
+        }
+        return;
+    } else if let Some(cmd) = cmd {
+        error!("unknown command {cmd}");
+        return;
+    }
 
     if !mmd_flags::mmd_enabled() {
         // It is mmd.rc responsibility to start mmd process only if AConfig flag is enabled.
