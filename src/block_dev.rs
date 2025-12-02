@@ -63,13 +63,9 @@ fn configure_block_device_queue_depth_with_sysfs(
 
     let backing_device_queue_depth =
         fs::read_to_string(format!("{sysfs_path}/class/block/{file_backing_device}/mq/0/nr_tags"))?;
-    let backing_device_queue_depth = backing_device_queue_depth.trim().parse::<u32>()?;
+    let backing_device_queue_depth = backing_device_queue_depth.trim().parse::<u64>()?;
 
-    fs::write(
-        format!("{sysfs_path}/class/block/{device_name}/queue/nr_requests"),
-        backing_device_queue_depth.to_string(),
-    )?;
-    Ok(())
+    configure_block_device_queue_depth_from_value(device_name, backing_device_queue_depth)
 }
 
 /// Configures the given device's queue depth.
@@ -77,6 +73,14 @@ pub fn configure_block_device_queue_depth_from_value(
     device_name: &str,
     backing_device_queue_depth: u64,
 ) -> Result<()> {
+    let nr_tags = fs::read_to_string(format!("/sys/class/block/{device_name}/mq/0/nr_tags"))?;
+    let nr_tags = nr_tags.trim().parse::<u64>()?;
+    // Loop devices by default don't use an I/O scheduler, so we can't set a
+    // queue depth greater than the size of their driver queue. The size of that
+    // queue is a module param for the loop driver, so it can't be changed now.
+    if nr_tags <= backing_device_queue_depth {
+        return Ok(());
+    }
     Ok(fs::write(
         format!("/sys/class/block/{device_name}/queue/nr_requests"),
         backing_device_queue_depth.to_string(),
