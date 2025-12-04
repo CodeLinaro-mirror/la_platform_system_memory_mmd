@@ -3,8 +3,18 @@ service mmd /system/bin/mmd
     user mmd
     group mmd system
     critical
-    # For calling swapon syscall
-    capabilities SYS_ADMIN
+    # For per-process writeback
+    capabilities SYS_NICE
+    disabled
+
+# Zram setup requires permissions to the /dev/loop-control device and
+# other zram sysfs files. Doing the setup as root to avoid granting mmd
+# too many permissions for one time setup.
+service mmd_setup /system/bin/mmd_setup
+    class core
+    user root
+    group mmd system
+    oneshot
     disabled
 
 on boot
@@ -31,14 +41,19 @@ on property:sys.boot_completed=1
     exec /system/bin/mmd --set-property
 
 on property:mmd.enabled_aconfig=true
-    # Enable mmd daemon if the system property copied from AConfig flag by
+    # To do per-process writeback, mmd needs read/write permissions to the
+    # zram device to issue the ioctl. Seccomp is used to restrict mmd to only
+    # ioctls and prevent reading/writing arbitrary swap data.
+    chown root mmd /dev/block/zram0
+    chmod 0660 /dev/block/zram0
+
+    # Create the directory for the zram writeback backing device file.
+    mkdir /data/per_boot/zram 0770 system mmd
+
+    # Start mmd_setep if the system property copied from AConfig flag by
     # "/system/bin/mmd --set-property" is enabled.
+    start mmd_setup
 
-    # Zram setup requires permissions to the /dev/loop-control device and
-    # other zram sysfs files. Doing the setup as root to avoid granting mmd
-    # too many permissions for one time setup.
-    # This will be a no-op if mmd zram setup is disabled via system properties.
-    exec u:r:su:s0 root -- /system/bin/mmd --setup-zram
-
+on property:mmd.setup_complete=true
     # Start mmd service after zram is set up.
     enable mmd

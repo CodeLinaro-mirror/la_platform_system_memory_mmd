@@ -84,6 +84,8 @@ pub fn update_writeback_metrics(
             WritebackResult::WritebackAccessWritebackLimitFail
         }
         Err(ZramWritebackError::LoadStatsError(_)) => WritebackResult::WritebackLoadStatsFail,
+        Err(ZramWritebackError::WritebackDailyLimitExceeded) => WritebackResult::WritebackSuccess,
+        Err(ZramWritebackError::WritebackNoSpace) => WritebackResult::WritebackSuccess,
     };
 
     if let Ok(details) = result {
