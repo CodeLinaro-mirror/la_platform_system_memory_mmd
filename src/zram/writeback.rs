@@ -295,7 +295,7 @@ impl ZramWriteback {
     fn update_writeback_limit<Z: SysfsZramApi>(
         &mut self,
         params: &Params,
-        stats: &Stats,
+        operation_writeback_limit: Option<u64>,
         now: BootTime,
         metric: Option<&mut WritebackDetails>,
     ) -> Result<Option<u64>> {
@@ -306,9 +306,12 @@ impl ZramWriteback {
         self.history.cleanup(now);
         let daily_limit_pages =
             self.history.calculate_daily_limit(params.max_bytes_per_day / self.page_size, now);
-        let limit_pages = self.calculate_writeback_limit(params, stats);
+        let applied_limit_pages = if let Some(limit_pages) = operation_writeback_limit {
+            std::cmp::min(limit_pages, daily_limit_pages)
+        } else {
+            daily_limit_pages
+        };
 
-        let applied_limit_pages = std::cmp::min(limit_pages, daily_limit_pages);
         if applied_limit_pages == 0 {
             return Err(Error::Limit);
         }
@@ -318,7 +321,7 @@ impl ZramWriteback {
 
         if let Some(metric) = metric {
             metric.limit = Some(WritebackLimitDetails {
-                pages: limit_pages,
+                pages: operation_writeback_limit.unwrap_or(u64::MAX),
                 daily_pages: daily_limit_pages,
                 actual_pages: writeback_limit,
             });
@@ -342,8 +345,9 @@ impl ZramWriteback {
         }
 
         let mut details = WritebackDetails::default();
+        let limit_pages = self.calculate_idle_writeback_limit(params, stats);
         let mut writeback_limit =
-            self.update_writeback_limit::<Z>(params, stats, now, Some(&mut details))?;
+            self.update_writeback_limit::<Z>(params, Some(limit_pages), now, Some(&mut details))?;
 
         if params.huge_idle && writeback_limit.is_none_or(|limit| limit > 0) {
             writeback_limit = self.writeback::<Z, M>(
@@ -379,7 +383,9 @@ impl ZramWriteback {
         Ok(details)
     }
 
-    fn calculate_writeback_limit(&self, params: &Params, stats: &Stats) -> u64 {
+    // Calculates the limit of a single idle writeback operation based on
+    // mmd.zram.writeback.min_bytes and mmd.zram.writeback.max_bytes.
+    fn calculate_idle_writeback_limit(&self, params: &Params, stats: &Stats) -> u64 {
         let min_pages = params.min_bytes / self.page_size;
         let max_pages = params.max_bytes / self.page_size;
         // All calculations are performed in basis points, 100 bps = 1.00%. The number of pages
@@ -472,22 +478,22 @@ impl ZramWriteback {
     pub fn writeback_process_zram_memory<Z: SysfsZramApi>(
         &mut self,
         params: &Params,
-        stats: &Stats,
         now: BootTime,
         pidfd: &OwnedFd,
-    ) -> Result<()> {
-        let writeback_limit = self.update_writeback_limit::<Z>(params, stats, now, None)?;
+    ) -> Result<u64> {
+        let writeback_limit = self.update_writeback_limit::<Z>(params, None, now, None)?;
         if writeback_limit == Some(0) {
             return Err(Error::WritebackDailyLimitExceeded);
         }
 
         let per_process_ioctls = self.per_process_ioctls.as_ref().expect("inconsistent checks");
-        let written_pages = per_process_ioctls.writeback(pidfd);
+        let written_bytes = per_process_ioctls.writeback(pidfd);
 
-        match written_pages {
-            Ok(written_pages) => {
+        match written_bytes {
+            Ok(written_bytes) => {
+                let written_pages = written_bytes / self.page_size;
                 self.history.record(written_pages, now);
-                Ok(())
+                Ok(written_bytes)
             }
             Err(err) => {
                 let remaining_writeback_limit = load_effective_writeback_limit::<Z>(params);

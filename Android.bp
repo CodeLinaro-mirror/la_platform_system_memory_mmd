@@ -111,9 +111,8 @@ rust_test_host {
     ],
 }
 
-rust_library {
-    name: "libmmd_android",
-    crate_name: "mmd_android",
+rust_defaults {
+    name: "libmmd_android_defaults",
     host_supported: false,
     srcs: [
         "src/lib_android.rs",
@@ -121,13 +120,37 @@ rust_library {
     rustlibs: [
         "liblog_rust",
         "libflags_rust",
-        "libmmd",
         "libmmd_flags_rust",
         "libmmdproperties_rust",
         "librustutils",
         "libstatslog_rust",
         "libstatslog_rust_header",
         "libstatspull_rust",
+        "libthiserror",
+    ],
+}
+
+rust_library {
+    name: "libmmd_android",
+    defaults: ["libmmd_android_defaults"],
+    crate_name: "mmd_android",
+    host_supported: false,
+    rustlibs: [
+        "libmmd",
+    ],
+}
+
+rust_test {
+    name: "libmmd_android_test",
+    crate_name: "libmmd_android_test_test",
+    defaults: ["libmmd_android_defaults"],
+    test_suites: ["general-tests"],
+    auto_gen_config: true,
+    rustlibs: [
+        "liblibc",
+        "libmmd_test_utils",
+        "libmockall",
+        "libtempfile",
     ],
 }
 
@@ -170,7 +193,7 @@ filegroup {
     name: "mmd_aidl",
     srcs: [
         "aidl/android/os/IMmd.aidl",
-        "aidl/android/os/IMmdCallback.aidl",
+        "aidl/android/os/IMmdProcessWritebackCallback.aidl",
     ],
     path: "aidl",
 }
