@@ -75,19 +75,19 @@ using below system properties:
 
 *   `mmd.zram.writeback.backoff_seconds`: the backoff time since the last
     writeback. Default = `600` (10 minutes).
-*   `mmd.zram.writeback.idle_min_seconds`: minimum seconds to be used for
+*   `mmd.zram.writeback.min_idle_seconds`: minimum seconds to be used for
     calculating idle page age dynamically based on memory utilization. A fixed
-    idle age will be used when this is the same as idle_max_seconds system
+    idle age will be used when this is the same as max_idle_seconds system
     property. Default = `72000` (20 hours).
-*   `mmd.zram.writeback.idle_max_seconds`: maximum seconds to be used for
+*   `mmd.zram.writeback.max_idle_seconds`: maximum seconds to be used for
     calculating idle page age dynamically based on memory utilization. A fixed
-    idle age will be used when this is the same as idle_min_seconds system
+    idle age will be used when this is the same as min_idle_seconds system
     property. Default = `90000` (25 hours).
-*   `mmd.zram.writeback.huge_enabled`: whether to enable HUGE page writeback.
+*   `mmd.zram.writeback.huge.enabled`: whether to enable HUGE page writeback.
     Default = `false`.
-*   `mmd.zram.writeback.idle_enabled`: whether to enable IDLE page writeback.
+*   `mmd.zram.writeback.idle.enabled`: whether to enable IDLE page writeback.
     Default = `true`.
-*   `mmd.zram.writeback.huge_idle_enabled`: whether to enable HUGE_IDLE page
+*   `mmd.zram.writeback.huge_idle.enabled`: whether to enable HUGE_IDLE page
     writeback. Default = `true`.
 *   `mmd.zram.writeback.min_bytes`: minimum bytes to write back in 1 round of
     idle writeback.
@@ -106,19 +106,19 @@ using below system properties:
     recompression. Default = `1800` (30 minutes).
 *   `mmd.zram.recompression.min_idle_seconds`: minimum seconds to be used for
     calculating idle page age dynamically based on memory utilization. A fixed
-    idle age will be used when this is the same as idle_max_seconds system
+    idle age will be used when this is the same as max_idle_seconds system
     property. Default = `7200` (2 hours).
 *   `mmd.zram.recompression.max_idle_seconds`: maximum seconds to be used for
     calculating idle page age dynamically based on memory utilization. A fixed
-    idle age will be used when this is the same as idle_min_seconds system
+    idle age will be used when this is the same as min_idle_seconds system
     property. Default = `14400` (4 hours).
 *   `mmd.zram.recompression.threshold_bytes`: the minimum size in bytes of ZRAM
     pages to be considered for recompression. Default = `1024` (1 KiB).
-*   `mmd.zram.recompression.huge_enabled`: whether to enable HUGE page
+*   `mmd.zram.recompression.huge.enabled`: whether to enable HUGE page
     recompression. Default = `true`.
-*   `mmd.zram.recompression.idle_enabled`:`whether to enable IDLE page
+*   `mmd.zram.recompression.idle.enabled`:`whether to enable IDLE page
     recompression. Default =`true`.
-*   `mmd.zram.recompression.huge_idle_enabled`: whether to enable HUGE_IDLE page
+*   `mmd.zram.recompression.huge_idle.enabled`: whether to enable HUGE_IDLE page
     recompression. Default = `true`.
 
 ### Zram idle pages tracking
