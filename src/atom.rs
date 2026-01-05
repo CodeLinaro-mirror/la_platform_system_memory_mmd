@@ -23,6 +23,7 @@ use mmd::zram::stats::ZramIoStat;
 use mmd::zram::stats::ZramMmStat;
 use mmd::zram::writeback::Error as ZramWritebackError;
 use mmd::zram::writeback::WritebackDetails;
+use mmd::zram::writeback::WRITEBACK_PAGE_SIZE;
 use mmd::zram::SysfsZramApi;
 use mmd::zram::SysfsZramApiImpl;
 use statslog_rust::zram_bd_stat_mmd::ZramBdStatMmd;
@@ -89,24 +90,24 @@ pub fn update_writeback_metrics(
     };
 
     if let Ok(details) = result {
-        let kb_per_page = get_page_size() / KB;
-        atom.writeback_huge_idle_pages = u64_to_i64(details.huge_idle.written_pages);
-        atom.writeback_idle_pages = u64_to_i64(details.idle.written_pages);
-        atom.writeback_huge_pages = u64_to_i64(details.huge.written_pages);
+        let kb_per_wb_page = WRITEBACK_PAGE_SIZE / KB;
+        atom.writeback_huge_idle_pages = u64_to_i64(details.huge_idle.written_pages_4k);
+        atom.writeback_idle_pages = u64_to_i64(details.idle.written_pages_4k);
+        atom.writeback_huge_pages = u64_to_i64(details.huge.written_pages_4k);
         if let Some(limit) = &details.limit {
-            atom.writeback_limit_kb = u64_to_i64(limit.pages.saturating_mul(kb_per_page));
+            atom.writeback_limit_kb = u64_to_i64(limit.pages_4k.saturating_mul(kb_per_wb_page));
             atom.writeback_daily_limit_kb =
-                u64_to_i64(limit.daily_pages.saturating_mul(kb_per_page));
+                u64_to_i64(limit.daily_pages_4k.saturating_mul(kb_per_wb_page));
             atom.writeback_actual_limit_kb =
-                u64_to_i64(limit.actual_pages.saturating_mul(kb_per_page));
+                u64_to_i64(limit.actual_pages_4k.saturating_mul(kb_per_wb_page));
         }
         atom.writeback_total_kb = u64_to_i64(
             (details
                 .huge_idle
-                .written_pages
-                .saturating_add(details.idle.written_pages)
-                .saturating_add(details.huge.written_pages))
-            .saturating_mul(kb_per_page),
+                .written_pages_4k
+                .saturating_add(details.idle.written_pages_4k)
+                .saturating_add(details.huge.written_pages_4k))
+            .saturating_mul(kb_per_wb_page),
         );
     }
 }
@@ -174,11 +175,11 @@ pub fn report_zram_bd_stat() -> StatsPullResult {
 
 fn generate_zram_bd_stat_atom<Z: SysfsZramApi>() -> Result<ZramBdStatMmd, mmd::zram::stats::Error> {
     let stat = ZramBdStat::load::<Z>()?;
-    let kb_per_page = get_page_size() / KB;
+    let kb_per_wb_page = WRITEBACK_PAGE_SIZE / KB;
     Ok(ZramBdStatMmd {
-        bd_count_kb: u64_to_i64(stat.bd_count_pages.saturating_mul(kb_per_page)),
-        bd_reads_kb: u64_to_i64(stat.bd_reads_pages.saturating_mul(kb_per_page)),
-        bd_writes_kb: u64_to_i64(stat.bd_writes_pages.saturating_mul(kb_per_page)),
+        bd_count_kb: u64_to_i64(stat.bd_count_pages_4k.saturating_mul(kb_per_wb_page)),
+        bd_reads_kb: u64_to_i64(stat.bd_reads_pages_4k.saturating_mul(kb_per_wb_page)),
+        bd_writes_kb: u64_to_i64(stat.bd_writes_pages_4k.saturating_mul(kb_per_wb_page)),
     })
 }
 
@@ -248,13 +249,13 @@ mod tests {
         update_writeback_metrics(
             &mut atom,
             &Ok(WritebackDetails {
-                huge_idle: WritebackModeDetails { written_pages: 1 },
-                idle: WritebackModeDetails { written_pages: 12345 },
-                huge: WritebackModeDetails { written_pages: u64::MAX },
+                huge_idle: WritebackModeDetails { written_pages_4k: 1 },
+                idle: WritebackModeDetails { written_pages_4k: 12345 },
+                huge: WritebackModeDetails { written_pages_4k: u64::MAX },
                 limit: Some(WritebackLimitDetails {
-                    pages: 1,
-                    daily_pages: 6789,
-                    actual_pages: u64::MAX,
+                    pages_4k: 1,
+                    daily_pages_4k: 6789,
+                    actual_pages_4k: u64::MAX,
                 }),
             }),
         );
@@ -263,9 +264,9 @@ mod tests {
         assert_eq!(atom.writeback_huge_idle_pages, 1);
         assert_eq!(atom.writeback_idle_pages, 12345);
         assert_eq!(atom.writeback_huge_pages, i64::MAX);
-        let kb_per_page = get_page_size() as i64 / 1024;
-        assert_eq!(atom.writeback_limit_kb, kb_per_page);
-        assert_eq!(atom.writeback_daily_limit_kb, 6789 * kb_per_page);
+        let kb_per_wb_page = WRITEBACK_PAGE_SIZE as i64 / 1024;
+        assert_eq!(atom.writeback_limit_kb, kb_per_wb_page);
+        assert_eq!(atom.writeback_daily_limit_kb, 6789 * kb_per_wb_page);
         assert_eq!(atom.writeback_actual_limit_kb, i64::MAX);
         assert_eq!(atom.writeback_total_kb, i64::MAX);
     }
@@ -277,15 +278,15 @@ mod tests {
         update_writeback_metrics(
             &mut atom,
             &Ok(WritebackDetails {
-                huge_idle: WritebackModeDetails { written_pages: 10 },
-                idle: WritebackModeDetails { written_pages: 200 },
-                huge: WritebackModeDetails { written_pages: 3000 },
+                huge_idle: WritebackModeDetails { written_pages_4k: 10 },
+                idle: WritebackModeDetails { written_pages_4k: 200 },
+                huge: WritebackModeDetails { written_pages_4k: 3000 },
                 ..Default::default()
             }),
         );
 
-        let kb_per_page = get_page_size() as i64 / 1024;
-        assert_eq!(atom.writeback_total_kb, 3210 * kb_per_page);
+        let kb_per_wb_page = WRITEBACK_PAGE_SIZE as i64 / 1024;
+        assert_eq!(atom.writeback_total_kb, 3210 * kb_per_wb_page);
     }
 
     #[test]
@@ -367,10 +368,10 @@ mod tests {
         let result = generate_zram_bd_stat_atom::<MockSysfsZramApi>();
 
         assert!(result.is_ok());
-        let kb_per_page = get_page_size() as i64 / 1024;
+        let kb_per_wb_page = WRITEBACK_PAGE_SIZE as i64 / 1024;
         let atom = result.unwrap();
-        assert_eq!(atom.bd_count_kb, kb_per_page);
-        assert_eq!(atom.bd_reads_kb, 12345 * kb_per_page);
+        assert_eq!(atom.bd_count_kb, kb_per_wb_page);
+        assert_eq!(atom.bd_reads_kb, 12345 * kb_per_wb_page);
         assert_eq!(atom.bd_writes_kb, i64::MAX);
     }
 }

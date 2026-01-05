@@ -8,6 +8,7 @@ rust_defaults {
         "src/main.rs",
     ],
     rustlibs: [
+        "libam_flags_rust",
         "libanyhow",
         "libbinder_rs",
         "libflags_rust",
