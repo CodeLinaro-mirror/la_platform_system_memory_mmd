@@ -64,6 +64,7 @@ use crate::DEFAULT_ZRAM_WRITEBACK_ENABLED;
 enum WorkItem {
     ZramMaintenance,
     Writeback { pidfd: OwnedFd, cb: binder::Strong<dyn IMmdProcessWritebackCallback> },
+    Prefetch { pidfd: OwnedFd },
 }
 
 pub struct MmdService<Z: SysfsZramApi, T: TimeApi> {
@@ -80,6 +81,12 @@ fn invoke_process_writeback_callback(
     if let Err(err) = cb.onProcessMemoryWritebackComplete(status, bytes_written) {
         warn!("Process memory writeback complete callback failed {:?}", err);
     }
+}
+
+#[derive(Debug)]
+enum PerProcessOpPreambleError {
+    Unsupported,
+    Other,
 }
 
 impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> MmdService<Z, T> {
@@ -112,6 +119,31 @@ impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> MmdService<Z, T> {
 
         Self { ctx, work_queue: sender, supports_process_memory_ops }
     }
+
+    fn per_process_op_preamble(
+        &self,
+        pidfd: &ParcelFileDescriptor,
+    ) -> Result<(OwnedFd, &Sender<WorkItem>), PerProcessOpPreambleError> {
+        if !self.supports_process_memory_ops
+            || !BoolProp::ZramWritebackEnabled.get(DEFAULT_ZRAM_WRITEBACK_ENABLED)
+        {
+            return Err(PerProcessOpPreambleError::Unsupported);
+        };
+        let Some(work_queue) = &self.work_queue else {
+            return Err(PerProcessOpPreambleError::Unsupported);
+        };
+        // The rust bindings don't give us ownership of the pidfd, so we
+        // need to clone it before queuing the async work.
+        let pidfd = match pidfd.as_ref().try_clone() {
+            Ok(pidfd) => pidfd,
+            Err(err) => {
+                warn!("failed to clone pidfd {:?}", err);
+                return Err(PerProcessOpPreambleError::Other);
+            }
+        };
+
+        Ok((pidfd, work_queue))
+    }
 }
 
 impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> Interface for MmdService<Z, T> {}
@@ -142,30 +174,32 @@ impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> IMmd for MmdService<Z, T> 
         pidfd: &ParcelFileDescriptor,
         cb: &binder::Strong<dyn IMmdProcessWritebackCallback>,
     ) -> BinderResult<()> {
-        if !self.supports_process_memory_ops
-            || !BoolProp::ZramWritebackEnabled.get(DEFAULT_ZRAM_WRITEBACK_ENABLED)
-        {
-            invoke_process_writeback_callback(cb, WritebackStatus::FAILURE_UNSUPPORTED, 0);
-            return Ok(());
-        };
-        let Some(work_queue) = &self.work_queue else {
-            invoke_process_writeback_callback(cb, WritebackStatus::FAILURE_UNSUPPORTED, 0);
-            return Ok(());
-        };
-        // The rust bindings don't give us ownership of the pidfd, so we
-        // need to clone it before queuing the async work.
-        let pidfd = match pidfd.as_ref().try_clone() {
-            Ok(pidfd) => pidfd,
-            Err(err) => {
-                warn!("failed to clone pidfd {:?}", err);
-                invoke_process_writeback_callback(cb, WritebackStatus::FAILURE_OTHER, 0);
-                return Ok(());
+        match self.per_process_op_preamble(pidfd) {
+            Ok((pidfd, work_queue)) => {
+                if let Err(err) = work_queue.send(WorkItem::Writeback { pidfd, cb: cb.clone() }) {
+                    error!("Failed to send work item {:?}", err);
+                    invoke_process_writeback_callback(cb, WritebackStatus::FAILURE_OTHER, 0);
+                }
             }
-        };
+            Err(err) => {
+                let err = match err {
+                    PerProcessOpPreambleError::Unsupported => WritebackStatus::FAILURE_UNSUPPORTED,
+                    PerProcessOpPreambleError::Other => WritebackStatus::FAILURE_OTHER,
+                };
+                invoke_process_writeback_callback(cb, err, 0);
+            }
+        }
+        Ok(())
+    }
 
-        if let Err(err) = work_queue.send(WorkItem::Writeback { pidfd, cb: cb.clone() }) {
-            error!("Failed to send work item {:?}", err);
-            invoke_process_writeback_callback(cb, WritebackStatus::FAILURE_OTHER, 0);
+    fn asyncPrefetchProcessZramMemory(&self, pidfd: &ParcelFileDescriptor) -> BinderResult<()> {
+        match self.per_process_op_preamble(pidfd) {
+            Ok((pidfd, work_queue)) => {
+                if let Err(err) = work_queue.send(WorkItem::Prefetch { pidfd }) {
+                    error!("Failed to send prefetch work item {:?}", err);
+                }
+            }
+            Err(err) => warn!("Prefetch failed: {:?}", err),
         }
         Ok(())
     }
@@ -205,6 +239,18 @@ fn do_work<Z: SysfsZramApi, T: TimeApi>(
                         }
                     };
                 invoke_process_writeback_callback(&cb, status, bytes_written)
+            }
+            WorkItem::Prefetch { pidfd } => {
+                let per_process_ioctls =
+                    per_process_ioctls.as_ref().expect("inconsistent check before work dispatch");
+
+                // TODO: Rework things so that prefetching a given process can
+                // interrupt writeback on that process.
+                for device_per_process_ioctls in per_process_ioctls.iter() {
+                    if let Err(err) = device_per_process_ioctls.prefetch(&pidfd) {
+                        info!("Process prefetch failed due to {:?}", err);
+                    }
+                }
             }
         }
     }

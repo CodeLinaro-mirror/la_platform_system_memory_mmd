@@ -21,6 +21,7 @@ use std::os::fd::OwnedFd;
 
 mod internal {
     use nix::ioctl_readwrite;
+    use nix::ioctl_write_ptr;
 
     #[repr(C)]
     pub struct zram_android_ioc_data_process_writeback {
@@ -28,15 +29,29 @@ mod internal {
         pub written_bytes: u64,
     }
 
+    #[repr(C)]
+    pub struct zram_android_ioc_data_process_prefetch {
+        pub pidfd: u64,
+        pub pad: u64,
+    }
+
     // The ioctl magic and command number
     const ZRAM_ANDROID_IOC_MAGIC: u8 = 0xBB;
     const ZRAM_ANDROID_IOC_PROCESS_WRITEBACK_CMD: u8 = 1;
+    const ZRAM_ANDROID_IOC_PROCESS_PREFETCH_CMD: u8 = 2;
 
     ioctl_readwrite!(
         zram_android_ioc_process_writeback,
         ZRAM_ANDROID_IOC_MAGIC,
         ZRAM_ANDROID_IOC_PROCESS_WRITEBACK_CMD,
         zram_android_ioc_data_process_writeback
+    );
+
+    ioctl_write_ptr!(
+        zram_android_ioc_process_prefetch,
+        ZRAM_ANDROID_IOC_MAGIC,
+        ZRAM_ANDROID_IOC_PROCESS_PREFETCH_CMD,
+        zram_android_ioc_data_process_prefetch
     );
 }
 
@@ -86,5 +101,21 @@ impl PerProcessIoctls {
             internal::zram_android_ioc_process_writeback(self.zram_fd.as_raw_fd(), &mut args)
         }?;
         Ok(args.written_bytes)
+    }
+
+    /// Perform zram's per-process prefetch operation on the process specified by pidfd.
+    pub fn prefetch(&self, pidfd: &OwnedFd) -> io::Result<()> {
+        let args = internal::zram_android_ioc_data_process_prefetch {
+            pidfd: pidfd.as_raw_fd() as u64,
+            pad: 0,
+        };
+
+        // SAFETY: The ioctl doesn't close the borrowed fd. args is the correct type,
+        // valid for the duration of the call since it is local, and not used by
+        // the kernel after the ioctl returns.
+        let _ = unsafe {
+            internal::zram_android_ioc_process_prefetch(self.zram_fd.as_raw_fd(), &args)
+        }?;
+        Ok(())
     }
 }
