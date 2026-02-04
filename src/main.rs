@@ -77,6 +77,7 @@ impl<Z: SysfsZramApi, T: TimeApi> ZramIdleMarker<Z, T> {
 }
 
 struct ZramContext<Z: SysfsZramApi, T: TimeApi> {
+    zram: Z,
     zram_writeback: Option<ZramWriteback>,
     zram_recompression: Option<ZramRecompression>,
     suspend_history: SuspendHistory,
@@ -118,10 +119,12 @@ fn main() {
         return;
     }
 
-    let zram_writeback = match load_zram_writeback_disk_size() {
+    let zram = SysfsZramApiImpl::new(0);
+
+    let zram_writeback = match load_zram_writeback_disk_size(&zram) {
         Ok(Some(zram_writeback_disk_size)) => {
             info!("zram writeback is activated");
-            match load_total_zram_size::<SysfsZramApiImpl>() {
+            match load_total_zram_size(&zram) {
                 Ok(total_zram_size) => {
                     Some(ZramWriteback::new(total_zram_size, zram_writeback_disk_size))
                 }
@@ -141,7 +144,7 @@ fn main() {
         }
     };
 
-    let zram_recompression = match get_zram_recompression_status::<SysfsZramApiImpl>() {
+    let zram_recompression = match get_zram_recompression_status(&zram) {
         Ok(status) => {
             if status == ZramRecompressionStatus::Activated {
                 info!("zram recompression is activated");
@@ -157,9 +160,9 @@ fn main() {
         }
     };
 
-    let mut idle_marker = ZramIdleMarker::Tracked(TrackedIdleMarker::<SysfsZramApiImpl>::new());
+    let mut idle_marker = ZramIdleMarker::Tracked(TrackedIdleMarker::new());
     if zram_writeback.is_some() || zram_recompression.is_some() {
-        match is_idle_aging_supported() {
+        match is_idle_aging_supported(&zram) {
             Ok(idle_aging_supported) => {
                 if !idle_aging_supported {
                     warn!(
@@ -167,7 +170,7 @@ fn main() {
                         kernel config is enabled. Fallback to untracked idle page marker."
                     );
                     let mut marker = UntrackedIdleMarker::<TimeApiImpl>::new();
-                    if let Err(e) = marker.refresh::<SysfsZramApiImpl>() {
+                    if let Err(e) = marker.refresh(&zram) {
                         error!("failed to refresh untracked idle page marker on start: {e:?}");
                     }
                     idle_marker = ZramIdleMarker::Untracked(marker);
@@ -183,6 +186,7 @@ fn main() {
     }
 
     let ctx = Arc::new(Mutex::new(ZramContext {
+        zram,
         zram_writeback,
         zram_recompression,
         suspend_history: SuspendHistory::new(),
@@ -194,6 +198,7 @@ fn main() {
     let mmd_service_binder = BnMmd::new_binder(mmd_service, BinderFeatures::default());
     binder::add_service("mmd", mmd_service_binder.as_binder()).expect("register service");
 
+    let ctx_clone = ctx.clone();
     let suspend_monitor_thread_handle = std::thread::spawn(move || {
         let mut suspend_monitor = SuspendMonitor::<TimeApiImpl>::new();
         loop {
@@ -209,7 +214,7 @@ fn main() {
                     .get(mmd::zram::recompression::Params::default().max_idle),
             );
             let (suspend_duration, now_boot) = suspend_monitor.generate_suspend_duration();
-            let mut ctx = ctx.lock().expect("mmd aborts on panics");
+            let mut ctx = ctx_clone.lock().expect("mmd aborts on panics");
             ctx.suspend_history.record_suspend_duration(
                 suspend_duration,
                 now_boot,
@@ -221,21 +226,17 @@ fn main() {
     // mmd sends reports of zram stats if zram is activated on the device regardless of who (mmd or
     // others) manages zram.
     if is_zram_swap_activated::<SetupApiImpl>().unwrap_or(false) {
-        set_pull_atom_callback(
-            statslog_rust_header::Atoms::ZramMmStatMmd,
-            None,
-            report_zram_mm_stat,
-        );
-        set_pull_atom_callback(
-            statslog_rust_header::Atoms::ZramBdStatMmd,
-            None,
-            report_zram_bd_stat,
-        );
-        set_pull_atom_callback(
-            statslog_rust_header::Atoms::ZramIoStatMmd,
-            None,
-            report_zram_io_stat,
-        );
+        let ctx_clone = ctx.clone();
+        set_pull_atom_callback(statslog_rust_header::Atoms::ZramMmStatMmd, None, move || {
+            report_zram_mm_stat(&ctx_clone.lock().expect("mmd panics on abort").zram)
+        });
+        let ctx_clone = ctx.clone();
+        set_pull_atom_callback(statslog_rust_header::Atoms::ZramBdStatMmd, None, move || {
+            report_zram_bd_stat(&ctx_clone.lock().expect("mmd panics on abort").zram)
+        });
+        set_pull_atom_callback(statslog_rust_header::Atoms::ZramIoStatMmd, None, move || {
+            report_zram_io_stat(&ctx.lock().expect("mmd panics on abort").zram)
+        });
     }
 
     info!("mmd started");
@@ -250,8 +251,8 @@ fn main() {
 /// Idle aging requires either CONFIG_ZRAM_MEMORY_TRACKING or CONFIG_ZRAM_TRACK_ENTRY_ACTIME
 /// kernel config enabled to work. If it's not supported by the kernel, -EINVAL will be
 /// returned from writing a number to the idle file after the zram device is initialized.
-fn is_idle_aging_supported() -> std::io::Result<bool> {
-    if let Err(e) = SysfsZramApiImpl::set_idle(&u32::MAX.to_string()) {
+fn is_idle_aging_supported(zram: &SysfsZramApiImpl) -> std::io::Result<bool> {
+    if let Err(e) = zram.set_idle(&u32::MAX.to_string()) {
         if e.kind() == std::io::ErrorKind::InvalidInput {
             Ok(false)
         } else {
@@ -265,8 +266,8 @@ fn is_idle_aging_supported() -> std::io::Result<bool> {
 /// Loads the zram writeback disk size.
 ///
 /// If zram writeback is not enabled, this returns `Ok(None)`.
-pub fn load_zram_writeback_disk_size() -> std::io::Result<Option<u64>> {
-    if get_zram_writeback_status::<SysfsZramApiImpl>()? == ZramWritebackStatus::Activated {
+pub fn load_zram_writeback_disk_size(zram: &SysfsZramApiImpl) -> std::io::Result<Option<u64>> {
+    if get_zram_writeback_status(zram)? == ZramWritebackStatus::Activated {
         Ok(mmdproperties::mmdproperties::actual_zram_backing_device_size().unwrap_or(None))
     } else {
         Ok(None)

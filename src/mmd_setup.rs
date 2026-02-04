@@ -92,9 +92,11 @@ impl fmt::Debug for WritebackSetupError {
     }
 }
 
-fn setup_zram_writeback() -> Result<(u64, Option<JoinHandle<()>>), WritebackSetupError> {
+fn setup_zram_writeback(
+    zram: &SysfsZramApiImpl,
+) -> Result<(u64, Option<JoinHandle<()>>), WritebackSetupError> {
     let zram_writeback_status =
-        get_zram_writeback_status::<SysfsZramApiImpl>().map_err(|e| WritebackSetupError {
+        get_zram_writeback_status(zram).map_err(|e| WritebackSetupError {
             source: e.into(),
             reason: WritebackSetupResult::WritebackSetupCheckStatus,
         })?;
@@ -122,7 +124,7 @@ fn setup_zram_writeback() -> Result<(u64, Option<JoinHandle<()>>), WritebackSetu
     };
 
     if BoolProp::ZramWritebackLimitEnabled.get(true) {
-        enable_zram_writeback_limit::<SysfsZramApiImpl>()
+        enable_zram_writeback_limit(zram)
             .context("failed to enable zram writeback limit")
             .map_err(|e| WritebackSetupError {
                 source: e,
@@ -224,12 +226,12 @@ fn setup_zram_writeback() -> Result<(u64, Option<JoinHandle<()>>), WritebackSetu
             source: e,
             reason: WritebackSetupResult::WritebackSetupCreateBackingDeviceFail,
         })?;
-    SysfsZramApiImpl::write_backing_dev(device_path_str)
-        .context("failed to set zram backing device")
-        .map_err(|e| WritebackSetupError {
+    zram.write_backing_dev(device_path_str).context("failed to set zram backing device").map_err(
+        |e| WritebackSetupError {
             source: e,
             reason: WritebackSetupResult::WritebackSetupSetWritebackDeviceFail,
-        })?;
+        },
+    )?;
     Ok((backing_device_size, join_handle))
 }
 
@@ -246,8 +248,8 @@ impl fmt::Debug for RecompressionError {
     }
 }
 
-fn setup_zram_recompression() -> Result<(), RecompressionError> {
-    match get_zram_recompression_status::<SysfsZramApiImpl>().map_err(|e| RecompressionError {
+fn setup_zram_recompression(zram: &SysfsZramApiImpl) -> Result<(), RecompressionError> {
+    match get_zram_recompression_status(zram).map_err(|e| RecompressionError {
         source: e.into(),
         reason: RecompressionSetupResult::RecompressionSetupCheckStatus,
     })? {
@@ -275,7 +277,7 @@ fn setup_zram_recompression() -> Result<(), RecompressionError> {
 
     let recompression_algorithm =
         StringProp::ZramRecompressionAlgorithm.get(DEFAULT_ZRAM_RECOMPRESSION_ALGORITHM);
-    let supported_algorithms = get_supported_compression_algorithms::<SysfsZramApiImpl>()
+    let supported_algorithms = get_supported_compression_algorithms(zram)
         .context("failed to get supported zram compression algorithms")
         .map_err(|e| RecompressionError {
             source: e,
@@ -294,7 +296,7 @@ fn setup_zram_recompression() -> Result<(), RecompressionError> {
     }
 
     let recomp_algo_config = format!("algo={recompression_algorithm}");
-    SysfsZramApiImpl::write_recomp_algorithm(&recomp_algo_config)
+    zram.write_recomp_algorithm(&recomp_algo_config)
         .context(format!(
             "Failed to set up recompression algorithm with config {recomp_algo_config}"
         ))
@@ -319,8 +321,11 @@ impl std::fmt::Debug for CompressionAlgoSetupError {
     }
 }
 
-fn setup_zram_comp_algorithm(comp_algorithm: String) -> Result<(), CompressionAlgoSetupError> {
-    let supported_algorithms = get_supported_compression_algorithms::<SysfsZramApiImpl>()
+fn setup_zram_comp_algorithm(
+    zram: &SysfsZramApiImpl,
+    comp_algorithm: String,
+) -> Result<(), CompressionAlgoSetupError> {
+    let supported_algorithms = get_supported_compression_algorithms(zram)
         .context("failed to get supported zram compression algorithms")
         .map_err(|e| CompressionAlgoSetupError {
             source: e,
@@ -338,7 +343,7 @@ fn setup_zram_comp_algorithm(comp_algorithm: String) -> Result<(), CompressionAl
             reason: CompAlgorithmSetupResult::CompAlgorithmSetupUnspecified,
         });
     }
-    SysfsZramApiImpl::write_comp_algorithm(&comp_algorithm)
+    zram.write_comp_algorithm(&comp_algorithm)
         .context(format!("Failed to set up compression algorithm with config {comp_algorithm}"))
         .map_err(|e| CompressionAlgoSetupError {
             source: e,
@@ -347,7 +352,10 @@ fn setup_zram_comp_algorithm(comp_algorithm: String) -> Result<(), CompressionAl
     Ok(())
 }
 
-fn setup_zram(zram_setup_atom: &mut ZramSetupExecuted) -> anyhow::Result<Option<JoinHandle<()>>> {
+fn setup_zram(
+    zram: &SysfsZramApiImpl,
+    zram_setup_atom: &mut ZramSetupExecuted,
+) -> anyhow::Result<Option<JoinHandle<()>>> {
     zram_setup_atom.zram_setup_result = ZramSetupResult::ZramSetupCheckStatus;
     let zram_activated = is_zram_swap_activated::<SetupApiImpl>()?;
     if zram_activated {
@@ -356,10 +364,10 @@ fn setup_zram(zram_setup_atom: &mut ZramSetupExecuted) -> anyhow::Result<Option<
         return Ok(None);
     }
 
-    SysfsZramApiImpl::setup_permissions()?;
+    zram.setup_permissions()?;
 
     let join_handle = if BoolProp::ZramWritebackEnabled.get(DEFAULT_ZRAM_WRITEBACK_ENABLED) {
-        match setup_zram_writeback() {
+        match setup_zram_writeback(zram) {
             Ok((device_size, join_handle)) => {
                 if device_size > 0 {
                     // u64 bytes in MiB should fit int64.
@@ -386,7 +394,7 @@ fn setup_zram(zram_setup_atom: &mut ZramSetupExecuted) -> anyhow::Result<Option<
     };
 
     if BoolProp::ZramRecompressionEnabled.get(DEFAULT_ZRAM_RECOMPRESSION_ENABLED) {
-        match setup_zram_recompression() {
+        match setup_zram_recompression(zram) {
             Ok(()) => {
                 zram_setup_atom.recompression_setup_result =
                     RecompressionSetupResult::RecompressionSetupSuccess;
@@ -411,7 +419,7 @@ fn setup_zram(zram_setup_atom: &mut ZramSetupExecuted) -> anyhow::Result<Option<
     )?;
     let comp_algorithm = StringProp::ZramCompAlgorithm.get("");
     if !comp_algorithm.is_empty() {
-        match setup_zram_comp_algorithm(comp_algorithm) {
+        match setup_zram_comp_algorithm(zram, comp_algorithm) {
             Ok(_) => {
                 zram_setup_atom.comp_algorithm_setup_result =
                     CompAlgorithmSetupResult::CompAlgorithmSetupSuccess;
@@ -423,7 +431,8 @@ fn setup_zram(zram_setup_atom: &mut ZramSetupExecuted) -> anyhow::Result<Option<
             }
         }
     }
-    let activate_result = activate_zram::<SysfsZramApiImpl, SetupApiImpl>(zram_size);
+
+    let activate_result = activate_zram::<SysfsZramApiImpl, SetupApiImpl>(zram, zram_size);
     update_zram_setup_metrics(zram_setup_atom, &activate_result);
     activate_result?;
     // u64 bytes in MiB should fit int64.
@@ -431,8 +440,8 @@ fn setup_zram(zram_setup_atom: &mut ZramSetupExecuted) -> anyhow::Result<Option<
     Ok(join_handle)
 }
 
-fn configure_queue_depth() -> anyhow::Result<()> {
-    let backing_dev = SysfsZramApiImpl::read_backing_dev().context("failed to read backing_dev")?;
+fn configure_queue_depth(zram: &SysfsZramApiImpl) -> anyhow::Result<()> {
+    let backing_dev = zram.read_backing_dev().context("failed to read backing_dev")?;
     let dev_name = backing_dev.trim().split('/').next_back().context("no device name")?;
     let queue_depth = U64Prop::ZramWritebackNrTags.get(0);
     Ok(configure_block_device_queue_depth_from_value(dev_name, queue_depth)?)
@@ -445,9 +454,11 @@ fn main() {
         logger::Config::default().with_tag_on_device("mmd").with_max_level(LevelFilter::Trace),
     );
 
+    let zram = SysfsZramApiImpl::new(0);
+
     let cmd = std::env::args().nth(1);
     if cmd == Some("--configure-queue-depth".to_string()) {
-        if let Err(e) = configure_queue_depth() {
+        if let Err(e) = configure_queue_depth(&zram) {
             error!("Failed to configure queue depth {:?}", e);
         }
         return;
@@ -468,7 +479,7 @@ fn main() {
         return;
     }
     let mut zram_setup_atom = create_default_setup_atom();
-    let setup_zram_result = setup_zram(&mut zram_setup_atom);
+    let setup_zram_result = setup_zram(&zram, &mut zram_setup_atom);
     if let Err(e) = zram_setup_atom.stats_write() {
         error!("failed to submit ZramSetupExecuted atom: {e:?}");
     }

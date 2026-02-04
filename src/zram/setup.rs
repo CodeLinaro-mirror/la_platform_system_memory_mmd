@@ -129,9 +129,10 @@ pub enum ZramActivationError {
 
 /// Set up a zram device with provided parameters.
 pub fn activate_zram<Z: SysfsZramApi, S: SetupApi>(
+    zram: &Z,
     zram_size: u64,
 ) -> Result<(), ZramActivationError> {
-    Z::write_disksize(&zram_size.to_string()).map_err(ZramActivationError::UpdateZramDiskSize)?;
+    zram.write_disksize(&zram_size.to_string()).map_err(ZramActivationError::UpdateZramDiskSize)?;
 
     let output = S::mkswap(ZRAM_DEVICE_PATH).map_err(ZramActivationError::ExecuteMkSwap)?;
     if !output.status.success() {
@@ -178,13 +179,15 @@ pub fn create_zram_writeback_device<S: SetupApi>(
 }
 
 /// Enables zram writeback limit.
-pub fn enable_zram_writeback_limit<Z: SysfsZramApi>() -> std::io::Result<()> {
-    Z::write_writeback_limit_enable("1")
+pub fn enable_zram_writeback_limit<Z: SysfsZramApi>(zram: &Z) -> std::io::Result<()> {
+    zram.write_writeback_limit_enable("1")
 }
 
 /// Gets supported compression algorithms
-pub fn get_supported_compression_algorithms<Z: SysfsZramApi>() -> std::io::Result<Vec<String>> {
-    let contents = Z::read_comp_algorithm()?;
+pub fn get_supported_compression_algorithms<Z: SysfsZramApi>(
+    zram: &Z,
+) -> std::io::Result<Vec<String>> {
+    let contents = zram.read_comp_algorithm()?;
     let supported_algorithms = contents.split_whitespace().map(|s|
         // Selected algorithm is in square brackets
         if s.starts_with("[") && s.ends_with("]") {

@@ -241,7 +241,9 @@ fn handle_zram_maintenance<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
     writeback_params: &Option<mmd::zram::writeback::Params>,
     recompression_params: &Option<mmd::zram::recompression::Params>,
 ) {
-    let ZramContext { zram_writeback, zram_recompression, suspend_history, idle_marker, .. } = ctx;
+    let ZramContext {
+        zram, zram_writeback, zram_recompression, suspend_history, idle_marker, ..
+    } = ctx;
 
     let mut refresh_idle_pages = true;
     let mut zram_maintenance_active = false;
@@ -252,6 +254,7 @@ fn handle_zram_maintenance<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
         (zram_writeback.as_mut(), writeback_params.as_ref())
     {
         if !handle_zram_writeback::<Z, M, T>(
+            zram,
             zram_writeback,
             params,
             suspend_history,
@@ -267,6 +270,7 @@ fn handle_zram_maintenance<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
         (zram_recompression.as_mut(), recompression_params.as_ref())
     {
         if !handle_zram_recompression::<Z, M, T>(
+            zram,
             zram_recompression,
             params,
             suspend_history,
@@ -280,7 +284,7 @@ fn handle_zram_maintenance<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
 
     if refresh_idle_pages && zram_maintenance_active {
         if let ZramIdleMarker::Untracked(marker) = idle_marker {
-            if let Err(e) = marker.refresh::<Z>() {
+            if let Err(e) = marker.refresh(zram) {
                 error!("failed to refresh untracked idle marker: {e:?}");
             }
         }
@@ -289,6 +293,7 @@ fn handle_zram_maintenance<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
 
 /// Return whether it is okay to refresh IdleMarker.
 fn handle_zram_recompression<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
+    zram: &Z,
     zram_recompression: &mut ZramRecompression,
     params: &mmd::zram::recompression::Params,
     suspend_history: &SuspendHistory,
@@ -297,6 +302,7 @@ fn handle_zram_recompression<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
 ) -> bool {
     let start = Instant::now();
     let result = zram_recompression.mark_and_recompress::<Z, M>(
+        zram,
         params,
         suspend_history,
         idle_marker,
@@ -322,13 +328,14 @@ fn handle_zram_recompression<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
 
 /// Return whether it is okay to refresh IdleMarker.
 fn handle_zram_writeback<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
+    zram: &Z,
     zram_writeback: &mut ZramWriteback,
     params: &mmd::zram::writeback::Params,
     suspend_history: &SuspendHistory,
     idle_marker: &dyn IdleMarker,
     atom: &mut ZramMaintenanceExecuted,
 ) -> bool {
-    let stats = match load_zram_writeback_stats::<Z>() {
+    let stats = match load_zram_writeback_stats(zram) {
         Ok(v) => v,
         Err(e) => {
             error!("failed to load zram writeback stats: {e:?}");
@@ -340,6 +347,7 @@ fn handle_zram_writeback<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
 
     let start = Instant::now();
     let result = zram_writeback.mark_and_flush_pages::<Z, M>(
+        zram,
         params,
         &stats,
         suspend_history,
@@ -394,10 +402,11 @@ fn handle_zram_process_writeback<Z: SysfsZramApi, T: TimeApi>(
     };
 
     let mut ctx = ctx.lock().expect("mmd aborts on panics");
-    ctx.zram_writeback
+    let ZramContext { zram, ref mut zram_writeback, .. } = ctx.deref_mut();
+    zram_writeback
         .as_mut()
         .expect("writeback disappeared")
-        .writeback_process_zram_memory::<Z>(per_process_ioctls, &params, T::get_boot_time(), pidfd)
+        .writeback_process_zram_memory(zram, per_process_ioctls, &params, T::get_boot_time(), pidfd)
         .map_err(Some)
 }
 
@@ -419,9 +428,11 @@ fn load_zram_writeback_params() -> Option<mmd::zram::writeback::Params> {
     Some(params)
 }
 
-fn load_zram_writeback_stats<Z: SysfsZramApi>() -> anyhow::Result<mmd::zram::writeback::Stats> {
-    let mm_stat = mmd::zram::stats::ZramMmStat::load::<Z>().context("load mm_stat")?;
-    let bd_stat = mmd::zram::stats::ZramBdStat::load::<Z>().context("load bd_stat")?;
+fn load_zram_writeback_stats<Z: SysfsZramApi>(
+    zram: &Z,
+) -> anyhow::Result<mmd::zram::writeback::Stats> {
+    let mm_stat = mmd::zram::stats::ZramMmStat::load(zram).context("load mm_stat")?;
+    let bd_stat = mmd::zram::stats::ZramBdStat::load(zram).context("load bd_stat")?;
     Ok(mmd::zram::writeback::Stats {
         orig_data_size: mm_stat.orig_data_size,
         current_writeback_pages_4k: bd_stat.bd_count_pages_4k,
