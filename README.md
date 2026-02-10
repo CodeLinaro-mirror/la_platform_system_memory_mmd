@@ -33,7 +33,8 @@ mmd ZRAM setup can be configured using following system properties:
 *   `mmd.zram.enabled`: whether mmd ZRAM setup is enabled. Default = `false`.
 *   `mmd.zram.num_devices`: the number of zram devices to configure. For a
     number N, devices zram0..zramN must be present before the system sets
-    `sys.boot_completed=1`. Default = `1`.
+    `sys.boot_completed=1`. Properties on the [per-zram device properties list](#per-zram-device-properties)
+    can be configured on a per-zram device basis. Default = `1`.
 *   `mmd.zram.comp_algorithm`: ZRAM compression algorithm. Kernel default
     compression algorithm will be used if not specified[^zram-comp-algo].
 *   `mmd.zram.size`: ZRAM device size in bytes, or a percentage of device RAM
@@ -123,6 +124,26 @@ using below system properties:
     recompression. Default =`true`.
 *   `mmd.zram.recompression.huge_idle.enabled`: whether to enable HUGE_IDLE page
     recompression. Default = `true`.
+
+### Per-zram device properties
+
+When `mmd.zram.num_devices` is greater than one, some properties can optionally
+be configured on a per-zram device basis by setting the property to a comma
+seperated value containing exactly `mmd.zram.num_devies` elements. Those
+properties are:
+
+*    `mmd.zram.size`
+*    `mmd.zram.comp_algorithm`
+*    `mmd.zram.recompression.enabled`
+*    `mmd.zram.recompression.huge_idle.enabled`
+*    `mmd.zram.recompression.idle.enabled`
+*    `mmd.zram.recompression.huge.enabled`
+*    `mmd.zram.recompression.threshold_bytes`
+*    `mmd.zram.recompression.algorithm`
+*    `mmd.zram.writeback.device_size`
+*    `mmd.zram.writeback.huge_idle.enabled`
+*    `mmd.zram.writeback.idle.enabled`
+*    `mmd.zram.writeback.huge.enabled`
 
 ### Zram idle pages tracking
 

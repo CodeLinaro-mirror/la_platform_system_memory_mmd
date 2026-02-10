@@ -49,7 +49,8 @@ use mmd_android::block_dev::configure_block_device_queue_depth;
 use mmd_android::block_dev::configure_block_device_queue_depth_from_value;
 use mmd_android::properties::is_zram_enabled;
 use mmd_android::properties::BoolProp;
-use mmd_android::properties::StringProp;
+use mmd_android::properties::PerDeviceBoolProp;
+use mmd_android::properties::PerDeviceStringProp;
 use mmd_android::properties::U64Prop;
 use nix::sys::statvfs::statvfs;
 use rustutils::android::system_properties;
@@ -133,7 +134,7 @@ fn setup_zram_writeback(
     }
 
     let backing_device_size_spec =
-        StringProp::ZramWritebackDeviceSize.get(DEFAULT_WRITEBACK_DEVICE_SIZE);
+        PerDeviceStringProp::ZramWritebackDeviceSize.get(zram.idx(), DEFAULT_WRITEBACK_DEVICE_SIZE);
     let partition_stat =
         statvfs("/data").context("failed to get /data partition stats").map_err(|e| {
             WritebackSetupError { source: e, reason: WritebackSetupResult::WritebackSetupParseSpec }
@@ -275,8 +276,8 @@ fn setup_zram_recompression(zram: &SysfsZramApiImpl) -> Result<(), Recompression
         }
     };
 
-    let recompression_algorithm =
-        StringProp::ZramRecompressionAlgorithm.get(DEFAULT_ZRAM_RECOMPRESSION_ALGORITHM);
+    let recompression_algorithm = PerDeviceStringProp::ZramRecompressionAlgorithm
+        .get(zram.idx(), DEFAULT_ZRAM_RECOMPRESSION_ALGORITHM);
     let supported_algorithms = get_supported_compression_algorithms(zram)
         .context("failed to get supported zram compression algorithms")
         .map_err(|e| RecompressionError {
@@ -387,7 +388,9 @@ fn setup_zram(
         None
     };
 
-    if BoolProp::ZramRecompressionEnabled.get(DEFAULT_ZRAM_RECOMPRESSION_ENABLED) {
+    if PerDeviceBoolProp::ZramRecompressionEnabled
+        .get(zram.idx(), DEFAULT_ZRAM_RECOMPRESSION_ENABLED)
+    {
         match setup_zram_recompression(zram) {
             Ok(()) => {
                 zram_setup_atom.recompression_setup_result =
@@ -404,14 +407,14 @@ fn setup_zram(
     }
 
     zram_setup_atom.zram_setup_result = ZramSetupResult::ZramSetupParseSpec;
-    let zram_size_spec = StringProp::ZramSize.get("50%");
+    let zram_size_spec = PerDeviceStringProp::ZramSize.get(zram.idx(), "50%");
     let zram_size = parse_size_spec(
         &zram_size_spec,
         get_page_size(),
         get_page_count(),
         MAX_ZRAM_PERCENTAGE_ALLOWED,
     )?;
-    let comp_algorithm = StringProp::ZramCompAlgorithm.get("");
+    let comp_algorithm = PerDeviceStringProp::ZramCompAlgorithm.get(zram.idx(), "");
     if !comp_algorithm.is_empty() {
         match setup_zram_comp_algorithm(zram, comp_algorithm) {
             Ok(_) => {

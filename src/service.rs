@@ -50,6 +50,8 @@ use mmd_android::atom::create_default_maintenance_atom;
 use mmd_android::atom::update_recompress_metrics;
 use mmd_android::atom::update_writeback_metrics;
 use mmd_android::properties::BoolProp;
+use mmd_android::properties::PerDeviceBoolProp;
+use mmd_android::properties::PerDeviceU64Prop;
 use mmd_android::properties::SecondsProp;
 use mmd_android::properties::U64Prop;
 use statslog_rust::zram_maintenance_executed::ZramMaintenanceExecuted;
@@ -441,11 +443,11 @@ fn load_zram_writeback_params(num_devices: u64) -> Option<mmd::zram::writeback::
     params.min_bytes = U64Prop::ZramWritebackMinBytes.get(params.min_bytes);
     params.max_bytes = U64Prop::ZramWritebackMaxBytes.get(params.max_bytes);
     params.max_bytes_per_day = U64Prop::ZramWritebackMaxBytesPerDay.get(params.max_bytes_per_day);
-    for _idx in 0..num_devices {
+    for idx in 0..num_devices {
         let mut pdp = mmd::zram::writeback::PerDeviceParams::default();
-        pdp.huge_idle = BoolProp::ZramWritebackHugeIdleEnabled.get(pdp.huge_idle);
-        pdp.idle = BoolProp::ZramWritebackIdleEnabled.get(pdp.idle);
-        pdp.huge = BoolProp::ZramWritebackHugeEnabled.get(pdp.huge);
+        pdp.huge_idle = PerDeviceBoolProp::ZramWritebackHugeIdleEnabled.get(idx, pdp.huge_idle);
+        pdp.idle = PerDeviceBoolProp::ZramWritebackIdleEnabled.get(idx, pdp.idle);
+        pdp.huge = PerDeviceBoolProp::ZramWritebackHugeEnabled.get(idx, pdp.huge);
         params.per_device_params.push(pdp)
     }
     Some(params)
@@ -469,8 +471,10 @@ fn load_zram_recompression_params(
     num_devices: u64,
 ) -> Vec<Option<mmd::zram::recompression::Params>> {
     (0..num_devices)
-        .map(|_idx| {
-            if !BoolProp::ZramRecompressionEnabled.get(DEFAULT_ZRAM_RECOMPRESSION_ENABLED) {
+        .map(|idx| {
+            if !PerDeviceBoolProp::ZramRecompressionEnabled
+                .get(idx, DEFAULT_ZRAM_RECOMPRESSION_ENABLED)
+            {
                 return None;
             }
             let mut params = mmd::zram::recompression::Params::default();
@@ -478,11 +482,12 @@ fn load_zram_recompression_params(
                 SecondsProp::ZramRecompressionBackoff.get(params.backoff_duration);
             params.min_idle = SecondsProp::ZramRecompressionMinIdle.get(params.min_idle);
             params.max_idle = SecondsProp::ZramRecompressionMaxIdle.get(params.max_idle);
-            params.huge_idle = BoolProp::ZramRecompressionHugeIdleEnabled.get(params.huge_idle);
-            params.idle = BoolProp::ZramRecompressionIdleEnabled.get(params.idle);
-            params.huge = BoolProp::ZramRecompressionHugeEnabled.get(params.huge);
+            params.huge_idle =
+                PerDeviceBoolProp::ZramRecompressionHugeIdleEnabled.get(idx, params.huge_idle);
+            params.idle = PerDeviceBoolProp::ZramRecompressionIdleEnabled.get(idx, params.idle);
+            params.huge = PerDeviceBoolProp::ZramRecompressionHugeEnabled.get(idx, params.huge);
             params.threshold_bytes =
-                U64Prop::ZramRecompressionThresholdBytes.get(params.threshold_bytes);
+                PerDeviceU64Prop::ZramRecompressionThresholdBytes.get(idx, params.threshold_bytes);
             Some(params)
         })
         .collect()
