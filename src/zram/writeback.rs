@@ -115,6 +115,22 @@ pub fn get_zram_writeback_status<Z: SysfsZramApi>(
     }
 }
 
+/// The parameters for zram writeback that can vary per zram device.
+pub struct PerDeviceParams {
+    /// Whether writeback huge and idle pages or not.
+    pub huge_idle: bool,
+    /// Whether writeback idle pages or not.
+    pub idle: bool,
+    /// Whether writeback huge pages or not.
+    pub huge: bool,
+}
+
+impl Default for PerDeviceParams {
+    fn default() -> Self {
+        Self { huge_idle: true, idle: true, huge: false }
+    }
+}
+
 /// The parameters for zram writeback.
 pub struct Params {
     /// Whether zram writeback limit is enabled or not.
@@ -125,18 +141,14 @@ pub struct Params {
     pub min_idle: Duration,
     /// The maximum idle duration to writeback. This is used for [calculate_idle_time].
     pub max_idle: Duration,
-    /// Whether writeback huge and idle pages or not.
-    pub huge_idle: bool,
-    /// Whether writeback idle pages or not.
-    pub idle: bool,
-    /// Whether writeback huge pages or not.
-    pub huge: bool,
     /// Minimum bytes to writeback in 1 round.
     pub min_bytes: u64,
     /// Maximum bytes to writeback in 1 round.
     pub max_bytes: u64,
     /// Maximum bytes to writeback allowed in a day.
     pub max_bytes_per_day: u64,
+    /// Parameters that can vary per zram device.
+    pub per_device_params: Vec<PerDeviceParams>,
 }
 
 impl Default for Params {
@@ -149,9 +161,7 @@ impl Default for Params {
             min_idle: Duration::from_secs(20 * 3600),
             // 25 hours
             max_idle: Duration::from_secs(25 * 3600),
-            huge_idle: true,
-            idle: true,
-            huge: false,
+            per_device_params: vec![PerDeviceParams::default()],
             // 5 MiB
             min_bytes: 5 << 20,
             // 300 MiB
@@ -302,9 +312,12 @@ impl ZramWriteback {
     }
 
     /// Writes back idle or huge zram pages to disk.
+    ///
+    /// For zram_device[i], the PerDeviceParams para.per_device_params[i] is used. If
+    /// i is out of bounds, writeback for zram_device[i] is skipped.
     pub fn mark_and_flush_pages<Z: SysfsZramApi, M: MeminfoApi>(
         &mut self,
-        zram: &Z,
+        zram_devices: &[&Z],
         params: &Params,
         stats: &Stats,
         suspend_history: &SuspendHistory,
@@ -318,47 +331,56 @@ impl ZramWriteback {
         }
 
         let mut details = WritebackDetails::default();
-        let limit_pages_4k = self.calculate_idle_writeback_limit(params, stats);
-        let mut writeback_limit = self.update_writeback_limit(
-            zram,
-            params,
-            Some(limit_pages_4k),
-            now,
-            Some(&mut details),
-        )?;
+        let mut limit_pages_4k = self.calculate_idle_writeback_limit(params, stats);
 
-        if params.huge_idle && writeback_limit.is_none_or(|limit| limit > 0) {
-            writeback_limit = self.writeback::<Z, M>(
-                zram,
+        for (idx, zram) in zram_devices.iter().enumerate() {
+            let Some(per_device_params) = params.per_device_params.get(idx) else {
+                continue;
+            };
+            let mut writeback_limit = self.update_writeback_limit(
+                *zram,
                 params,
-                Mode::HugeIdle,
-                suspend_history,
-                idle_marker,
-                &mut details.huge_idle,
+                Some(limit_pages_4k),
                 now,
+                if idx == 0 { Some(&mut details) } else { None },
             )?;
-        }
-        if params.idle && writeback_limit.is_none_or(|limit| limit > 0) {
-            writeback_limit = self.writeback::<Z, M>(
-                zram,
-                params,
-                Mode::Idle,
-                suspend_history,
-                idle_marker,
-                &mut details.idle,
-                now,
-            )?;
-        }
-        if params.huge && writeback_limit.is_none_or(|limit| limit > 0) {
-            self.writeback::<Z, M>(
-                zram,
-                params,
-                Mode::Huge,
-                suspend_history,
-                idle_marker,
-                &mut details.huge,
-                now,
-            )?;
+
+            if per_device_params.huge_idle && writeback_limit.is_none_or(|limit| limit > 0) {
+                writeback_limit = self.writeback::<Z, M>(
+                    zram,
+                    params,
+                    Mode::HugeIdle,
+                    suspend_history,
+                    idle_marker,
+                    &mut details.huge_idle,
+                    now,
+                )?;
+            }
+            if per_device_params.idle && writeback_limit.is_none_or(|limit| limit > 0) {
+                writeback_limit = self.writeback::<Z, M>(
+                    zram,
+                    params,
+                    Mode::Idle,
+                    suspend_history,
+                    idle_marker,
+                    &mut details.idle,
+                    now,
+                )?;
+            }
+            if per_device_params.huge && writeback_limit.is_none_or(|limit| limit > 0) {
+                self.writeback::<Z, M>(
+                    zram,
+                    params,
+                    Mode::Huge,
+                    suspend_history,
+                    idle_marker,
+                    &mut details.huge,
+                    now,
+                )?;
+            }
+            limit_pages_4k = limit_pages_4k.saturating_sub(details.huge_idle.written_pages_4k);
+            limit_pages_4k = limit_pages_4k.saturating_sub(details.idle.written_pages_4k);
+            limit_pages_4k = limit_pages_4k.saturating_sub(details.huge.written_pages_4k);
         }
 
         Ok(details)
@@ -432,7 +454,8 @@ impl ZramWriteback {
         let result = zram.writeback(mode);
         let after = ZramBdStat::load(zram).map_err(Error::LoadStatsError)?;
 
-        details.written_pages_4k = after.bd_writes_pages_4k - before.bd_writes_pages_4k;
+        let written_pages_4k = after.bd_writes_pages_4k - before.bd_writes_pages_4k;
+        details.written_pages_4k += written_pages_4k;
         self.history.record(details.written_pages_4k, now);
 
         let remaining_writeback_limit = load_effective_writeback_limit(zram, params);
@@ -452,31 +475,34 @@ impl ZramWriteback {
     /// Does zram writeback for the given process.
     ///
     /// Returns false if writeback is already underway for the given process.
-    pub fn writeback_process_zram_memory<Z: SysfsZramApi>(
+    pub fn writeback_process_zram_memory<'a, Z: SysfsZramApi + 'a>(
         &mut self,
-        zram: &Z,
-        per_process_ioctls: &PerProcessIoctls,
+        zram_devices: impl IntoIterator<Item = (&'a Z, &'a PerProcessIoctls)>,
         params: &Params,
         now: BootTime,
         pidfd: &OwnedFd,
     ) -> Result<u64> {
-        let writeback_limit = self.update_writeback_limit(zram, params, None, now, None)?;
-        if writeback_limit == Some(0) {
-            return Err(Error::WritebackDailyLimitExceeded);
-        }
-
-        let written_bytes = per_process_ioctls.writeback(pidfd);
-
-        match written_bytes {
-            Ok(written_bytes) => {
-                let written_pages_4k = written_bytes / WRITEBACK_PAGE_SIZE;
-                self.history.record(written_pages_4k, now);
-                Ok(written_bytes)
+        let mut total_written_bytes = 0;
+        for (zram, per_process_ioctls) in zram_devices.into_iter() {
+            let writeback_limit = self.update_writeback_limit(zram, params, None, now, None)?;
+            if writeback_limit == Some(0) {
+                return Err(Error::WritebackDailyLimitExceeded);
             }
-            Err(err) => {
-                let remaining_writeback_limit = load_effective_writeback_limit(zram, params);
-                Err(map_writeback_error(&remaining_writeback_limit, err))
+
+            let written_bytes = per_process_ioctls.writeback(pidfd);
+
+            match written_bytes {
+                Ok(written_bytes) => {
+                    let written_pages_4k = written_bytes / WRITEBACK_PAGE_SIZE;
+                    self.history.record(written_pages_4k, now);
+                    total_written_bytes += written_bytes;
+                }
+                Err(err) => {
+                    let remaining_writeback_limit = load_effective_writeback_limit(zram, params);
+                    return Err(map_writeback_error(&remaining_writeback_limit, err));
+                }
             }
         }
+        Ok(total_written_bytes)
     }
 }

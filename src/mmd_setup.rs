@@ -357,12 +357,6 @@ fn setup_zram(
     zram_setup_atom: &mut ZramSetupExecuted,
 ) -> anyhow::Result<Option<JoinHandle<()>>> {
     zram_setup_atom.zram_setup_result = ZramSetupResult::ZramSetupCheckStatus;
-    let zram_activated = is_zram_swap_activated::<SetupApiImpl>()?;
-    if zram_activated {
-        info!("zram is already on, skipping zram setup");
-        zram_setup_atom.zram_setup_result = ZramSetupResult::ZramSetupActivated;
-        return Ok(None);
-    }
 
     zram.setup_permissions()?;
 
@@ -454,12 +448,15 @@ fn main() {
         logger::Config::default().with_tag_on_device("mmd").with_max_level(LevelFilter::Trace),
     );
 
-    let zram = SysfsZramApiImpl::new(0);
+    let num_zram_devices = U64Prop::ZramNumDevices.get(mmd_android::DEFAULT_NUM_ZRAM_DEVICES);
 
     let cmd = std::env::args().nth(1);
     if cmd == Some("--configure-queue-depth".to_string()) {
-        if let Err(e) = configure_queue_depth(&zram) {
-            error!("Failed to configure queue depth {:?}", e);
+        for i in 0..num_zram_devices {
+            let zram = SysfsZramApiImpl::new(i);
+            if let Err(e) = configure_queue_depth(&zram) {
+                error!("Failed to configure queue depth {:?}", e);
+            }
         }
         return;
     } else if let Some(cmd) = cmd {
@@ -478,15 +475,37 @@ fn main() {
         warn!("mmd zram setup is disabled");
         return;
     }
-    let mut zram_setup_atom = create_default_setup_atom();
-    let setup_zram_result = setup_zram(&zram, &mut zram_setup_atom);
-    if let Err(e) = zram_setup_atom.stats_write() {
-        error!("failed to submit ZramSetupExecuted atom: {e:?}");
+
+    let mut join_handles = Vec::new();
+    let zram_activated = is_zram_swap_activated::<SetupApiImpl>();
+    if *zram_activated.as_ref().unwrap_or(&true) {
+        let mut zram_setup_atom = create_default_setup_atom();
+        zram_setup_atom.zram_setup_result = if zram_activated.is_ok() {
+            ZramSetupResult::ZramSetupActivated
+        } else {
+            ZramSetupResult::ZramSetupCheckStatus
+        };
+        if let Err(e) = zram_setup_atom.stats_write() {
+            error!("failed to submit ZramSetupExecuted atom: {e:?}");
+        }
+
+        zram_activated.expect("zram setup");
+        info!("zram is already on, skipping zram setup");
+    } else {
+        join_handles.reserve_exact(num_zram_devices as usize);
+        for i in 0..num_zram_devices {
+            let mut zram_setup_atom = create_default_setup_atom();
+            let zram = SysfsZramApiImpl::new(i);
+            let setup_zram_result = setup_zram(&zram, &mut zram_setup_atom);
+            if let Err(e) = zram_setup_atom.stats_write() {
+                error!("failed to submit ZramSetupExecuted atom: {e:?}");
+            }
+            join_handles.extend(setup_zram_result.expect("zram setup").into_iter());
+        }
     }
-    let join_handle = setup_zram_result.expect("zram setup");
 
     system_properties::write("mmd.setup_complete", "true").expect("failed to set setup_complete");
-    if let Some(join_handle) = join_handle {
+    for join_handle in join_handles {
         let _ = join_handle.join();
     }
 }

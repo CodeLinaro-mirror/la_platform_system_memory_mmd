@@ -132,13 +132,29 @@ pub fn update_recompress_metrics(
 }
 
 /// Reports ZramMmStatMmd atom.
-pub fn report_zram_mm_stat(zram: &SysfsZramApiImpl) -> StatsPullResult {
-    match generate_zram_mm_stat_atom(zram) {
-        Ok(atom) => vec![Box::new(atom)],
+pub fn report_zram_mm_stat(zram: &[SysfsZramApiImpl]) -> StatsPullResult {
+    let atoms = match zram.iter().map(generate_zram_mm_stat_atom).collect() {
+        Ok(atoms) => atoms,
         Err(e) => {
             error!("failed to load mm stat atom: {e:?}");
             vec![]
         }
+    };
+    atoms.into_iter().reduce(add_zram_mm_stat_atoms).map_or(vec![], |a| vec![Box::new(a)])
+}
+
+fn add_zram_mm_stat_atoms(a: ZramMmStatMmd, b: ZramMmStatMmd) -> ZramMmStatMmd {
+    ZramMmStatMmd {
+        orig_data_kb: a.orig_data_kb + b.orig_data_kb,
+        compr_data_kb: a.compr_data_kb + b.compr_data_kb,
+        mem_used_total_kb: a.mem_used_total_kb + b.mem_used_total_kb,
+        mem_limit_kb: a.mem_limit_kb + b.mem_limit_kb,
+        mem_used_max_kb: a.mem_used_max_kb + b.mem_used_max_kb,
+        same_pages_kb: a.same_pages_kb + b.same_pages_kb,
+        pages_compacted_kb: a.pages_compacted_kb + b.pages_compacted_kb,
+        huge_pages_kb: a.huge_pages_kb + b.huge_pages_kb,
+        huge_pages_since_kb: a.huge_pages_since_kb + b.huge_pages_since_kb,
+        huge_pages_removed_since_kb: a.huge_pages_removed_since_kb + b.huge_pages_removed_since_kb,
     }
 }
 
@@ -165,13 +181,22 @@ fn generate_zram_mm_stat_atom<Z: SysfsZramApi>(
 }
 
 /// Reports ZramBdStatMmd atom.
-pub fn report_zram_bd_stat(zram: &SysfsZramApiImpl) -> StatsPullResult {
-    match generate_zram_bd_stat_atom(zram) {
-        Ok(atom) => vec![Box::new(atom)],
+pub fn report_zram_bd_stat(zram: &[SysfsZramApiImpl]) -> StatsPullResult {
+    let atoms = match zram.iter().map(generate_zram_bd_stat_atom).collect() {
+        Ok(atoms) => atoms,
         Err(e) => {
             error!("failed to load bd stat atom: {e:?}");
             vec![]
         }
+    };
+    atoms.into_iter().reduce(add_zram_bd_stat_atoms).map_or(vec![], |a| vec![Box::new(a)])
+}
+
+fn add_zram_bd_stat_atoms(a: ZramBdStatMmd, b: ZramBdStatMmd) -> ZramBdStatMmd {
+    ZramBdStatMmd {
+        bd_count_kb: a.bd_count_kb + b.bd_count_kb,
+        bd_reads_kb: a.bd_reads_kb + b.bd_reads_kb,
+        bd_writes_kb: a.bd_writes_kb + b.bd_writes_kb,
     }
 }
 
@@ -188,13 +213,23 @@ fn generate_zram_bd_stat_atom<Z: SysfsZramApi>(
 }
 
 /// Reports ZramIoStatMmd atom.
-pub fn report_zram_io_stat(zram: &SysfsZramApiImpl) -> StatsPullResult {
-    match generate_zram_io_stat_atom(zram) {
-        Ok(atom) => vec![Box::new(atom)],
+pub fn report_zram_io_stat(zram: &[SysfsZramApiImpl]) -> StatsPullResult {
+    let atoms = match zram.iter().map(generate_zram_io_stat_atom).collect() {
+        Ok(atoms) => atoms,
         Err(e) => {
             error!("failed to load io stat atom: {e:?}");
             vec![]
         }
+    };
+    atoms.into_iter().reduce(add_zram_io_stat_atoms).map_or(vec![], |a| vec![Box::new(a)])
+}
+
+fn add_zram_io_stat_atoms(a: ZramIoStatMmd, b: ZramIoStatMmd) -> ZramIoStatMmd {
+    ZramIoStatMmd {
+        failed_reads: a.failed_reads + b.failed_reads,
+        failed_writes: a.failed_writes + b.failed_writes,
+        invalid_io: a.invalid_io + b.invalid_io,
+        notify_free: a.notify_free + b.notify_free,
     }
 }
 

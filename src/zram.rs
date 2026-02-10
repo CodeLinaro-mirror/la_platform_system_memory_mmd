@@ -40,6 +40,9 @@ use nix::unistd::User;
 /// We don't have naming conventions for files which is writable only.
 #[cfg_attr(any(test, feature = "test_utils"), mockall::automock)]
 pub trait SysfsZramApi: Send {
+    /// Gets the index value X of zramX.
+    fn idx(&self) -> u64;
+
     /// Read "/sys/block/zramX/disksize".
     fn read_disksize(&self) -> io::Result<String>;
     /// Write "/sys/block/zramX/disksize".
@@ -127,6 +130,10 @@ impl SysfsZramApiImpl {
 }
 
 impl SysfsZramApi for SysfsZramApiImpl {
+    fn idx(&self) -> u64 {
+        self.idx
+    }
+
     fn read_disksize(&self) -> io::Result<String> {
         std::fs::read_to_string(self.root_path.join("disksize"))
     }

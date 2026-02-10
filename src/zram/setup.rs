@@ -34,7 +34,6 @@ use crate::os::fallocate;
 use crate::zram::SysfsZramApi;
 
 const MKSWAP_BIN_PATH: &str = "/system/bin/mkswap";
-const ZRAM_DEVICE_PATH: &str = "/dev/block/zram0";
 const PROC_SWAPS_PATH: &str = "/proc/swaps";
 
 /// [SetupApi] is the mockable interface for swap operations.
@@ -133,14 +132,14 @@ pub fn activate_zram<Z: SysfsZramApi, S: SetupApi>(
     zram_size: u64,
 ) -> Result<(), ZramActivationError> {
     zram.write_disksize(&zram_size.to_string()).map_err(ZramActivationError::UpdateZramDiskSize)?;
-
-    let output = S::mkswap(ZRAM_DEVICE_PATH).map_err(ZramActivationError::ExecuteMkSwap)?;
+    let path = format!("/dev/block/zram{}", zram.idx());
+    let output = S::mkswap(&path).map_err(ZramActivationError::ExecuteMkSwap)?;
     if !output.status.success() {
         return Err(ZramActivationError::MkSwap(output));
     }
 
-    let zram_device_path_cstring = std::ffi::CString::new(ZRAM_DEVICE_PATH)
-        .expect("device path should have no nul characters");
+    let zram_device_path_cstring =
+        std::ffi::CString::new(path).expect("device path should have no nul characters");
     S::swapon(&zram_device_path_cstring).map_err(ZramActivationError::SwapOn)?;
 
     Ok(())

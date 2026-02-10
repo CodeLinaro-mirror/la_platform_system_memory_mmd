@@ -31,6 +31,9 @@ mentioned in the ZRAM maintenance section.
 mmd ZRAM setup can be configured using following system properties:
 
 *   `mmd.zram.enabled`: whether mmd ZRAM setup is enabled. Default = `false`.
+*   `mmd.zram.num_devices`: the number of zram devices to configure. For a
+    number N, devices zram0..zramN must be present before the system sets
+    `sys.boot_completed=1`. Default = `1`.
 *   `mmd.zram.comp_algorithm`: ZRAM compression algorithm. Kernel default
     compression algorithm will be used if not specified[^zram-comp-algo].
 *   `mmd.zram.size`: ZRAM device size in bytes, or a percentage of device RAM

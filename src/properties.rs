@@ -140,6 +140,8 @@ define_flag_enum! {
         Raw = u64;
         Map = std::convert::identity;
         variants {
+            /// Number of zram devices to initialize.
+            ZramNumDevices =>"zram.num_devices",
             /// Minimum bytes to write back in 1 round.
             ZramWritebackMinBytes => "zram.writeback.min_bytes",
             /// Maximum bytes to write back in 1 round.

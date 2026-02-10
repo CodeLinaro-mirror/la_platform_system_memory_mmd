@@ -92,6 +92,7 @@ fn is_zram_swap_activated_zram_on() {
 #[test]
 fn activate_success() {
     let mut mock = MockContext::new();
+    mock.zram.expect_idx().returning(|| 0);
     let zram_size = 123456;
     let mut seq = Sequence::new();
     mock.zram
@@ -102,13 +103,13 @@ fn activate_success() {
         .in_sequence(&mut seq);
     mock.mkswap
         .expect()
-        .with(eq(ZRAM_DEVICE_PATH))
+        .with(eq("/dev/block/zram0"))
         .times(1)
         .returning(|_| Ok(success_command_output()))
         .in_sequence(&mut seq);
     mock.swapon
         .expect()
-        .with(eq(std::ffi::CString::new(ZRAM_DEVICE_PATH).unwrap()))
+        .with(eq(std::ffi::CString::new("/dev/block/zram0").unwrap()))
         .times(1)
         .returning(|_| Ok(()))
         .in_sequence(&mut seq);
@@ -119,6 +120,7 @@ fn activate_success() {
 #[test]
 fn activate_failed_update_size() {
     let mut mock = MockContext::new();
+    mock.zram.expect_idx().returning(|| 0);
     mock.zram.expect_write_disksize().returning(|_| Err(std::io::Error::other("error")));
 
     assert!(matches!(
@@ -130,6 +132,7 @@ fn activate_failed_update_size() {
 #[test]
 fn activate_failed_mkswap() {
     let mut mock = MockContext::new();
+    mock.zram.expect_idx().returning(|| 0);
     mock.zram.expect_write_disksize().returning(|_| Ok(()));
     mock.mkswap.expect().returning(|_| Ok(failure_command_output()));
 
@@ -142,6 +145,7 @@ fn activate_failed_mkswap() {
 #[test]
 fn activate_failed_swapon() {
     let mut mock = MockContext::new();
+    mock.zram.expect_idx().returning(|| 0);
     mock.zram.expect_write_disksize().returning(|_| Ok(()));
     mock.mkswap.expect().returning(|_| Ok(success_command_output()));
     mock.swapon.expect().returning(|_| Err(std::io::Error::other("error")));

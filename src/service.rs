@@ -83,19 +83,24 @@ fn invoke_process_writeback_callback(
 impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> MmdService<Z, T> {
     pub fn new(ctx: Arc<Mutex<ZramContext<Z, T>>>) -> Self {
         let (sender, supports_process_memory_ops) = if am_flags::enable_zram_writeback() {
+            let ctx_ref = ctx.clone();
+            let ctx = ctx.lock().expect("mmd aborts on panics");
             let (sender, receiver) = channel();
-            let per_process_ioctls = match PerProcessIoctls::try_new() {
-                Ok(per_process_ioctls) => per_process_ioctls,
-                Err(err) => {
-                    warn!("Failed to initialize per-process ioctls {:?}", err);
-                    None
-                }
-            };
+            let per_process_ioctls: Option<Vec<_>> = ctx
+                .zram_devices
+                .iter()
+                .map(|zram| match PerProcessIoctls::try_new(zram.idx()) {
+                    Ok(per_process_ioctls) => per_process_ioctls,
+                    Err(err) => {
+                        warn!("Failed to initialize per-process ioctls {:?}", err);
+                        None
+                    }
+                })
+                .collect();
             let supports_process_memory_ops = per_process_ioctls.is_some();
 
             // Spawn and detach a worker thread. The service will live for the
             // duration of the process, so joining isn't necessary.
-            let ctx_ref = ctx.clone();
             let _ = thread::spawn(|| do_work(ctx_ref, receiver, per_process_ioctls));
 
             (Some(sender), supports_process_memory_ops)
@@ -167,7 +172,7 @@ impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> IMmd for MmdService<Z, T> 
 fn do_work<Z: SysfsZramApi, T: TimeApi>(
     ctx: Arc<Mutex<ZramContext<Z, T>>>,
     work_queue: Receiver<WorkItem>,
-    per_process_ioctls: Option<PerProcessIoctls>,
+    per_process_ioctls: Option<Vec<PerProcessIoctls>>,
 ) {
     loop {
         let work_item = match work_queue.recv() {
@@ -218,11 +223,12 @@ fn do_zram_maintenance_and_stats<Z: SysfsZramApi, T: TimeApi>(ctx: &Arc<Mutex<Zr
     // ZramRecompression) is none. However it is rare when the feature
     // system prop (i.e. BoolProp::ZramWritebackEnabled,
     // BoolProp::ZramRecompressionEnabled) is enabled.
+    let num_devices = ctx.zram_devices.len() as u64;
     handle_zram_maintenance::<Z, MeminfoApiImpl, T>(
         ctx.deref_mut(),
         &mut atom,
-        &load_zram_writeback_params(),
-        &load_zram_recompression_params(),
+        &load_zram_writeback_params(num_devices),
+        &load_zram_recompression_params(num_devices),
     );
 
     if let Err(e) = atom.stats_write() {
@@ -239,10 +245,15 @@ fn handle_zram_maintenance<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
     ctx: &mut ZramContext<Z, T>,
     atom: &mut ZramMaintenanceExecuted,
     writeback_params: &Option<mmd::zram::writeback::Params>,
-    recompression_params: &Option<mmd::zram::recompression::Params>,
+    recompression_params: &[Option<mmd::zram::recompression::Params>],
 ) {
     let ZramContext {
-        zram, zram_writeback, zram_recompression, suspend_history, idle_marker, ..
+        zram_devices,
+        zram_writeback,
+        zram_recompression,
+        suspend_history,
+        idle_marker,
+        ..
     } = ctx;
 
     let mut refresh_idle_pages = true;
@@ -254,7 +265,7 @@ fn handle_zram_maintenance<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
         (zram_writeback.as_mut(), writeback_params.as_ref())
     {
         if !handle_zram_writeback::<Z, M, T>(
-            zram,
+            zram_devices,
             zram_writeback,
             params,
             suspend_history,
@@ -266,26 +277,31 @@ fn handle_zram_maintenance<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
         zram_maintenance_active = true;
     }
 
-    if let (Some(zram_recompression), Some(params)) =
-        (zram_recompression.as_mut(), recompression_params.as_ref())
-    {
-        if !handle_zram_recompression::<Z, M, T>(
-            zram,
-            zram_recompression,
-            params,
-            suspend_history,
-            idle_marker.as_idle_marker(),
-            atom,
-        ) {
-            refresh_idle_pages = false;
-        }
-        zram_maintenance_active = true;
+    if let Some(zram_recompression) = zram_recompression.as_mut() {
+        recompression_params.iter().zip(zram_devices.iter()).for_each(|(params, zram)| {
+            let Some(params) = params else {
+                return;
+            };
+            if !handle_zram_recompression::<Z, M, T>(
+                zram,
+                zram_recompression,
+                params,
+                suspend_history,
+                idle_marker.as_idle_marker(),
+                atom,
+            ) {
+                refresh_idle_pages = false;
+            }
+            zram_maintenance_active = true;
+        })
     }
 
     if refresh_idle_pages && zram_maintenance_active {
         if let ZramIdleMarker::Untracked(marker) = idle_marker {
-            if let Err(e) = marker.refresh(zram) {
-                error!("failed to refresh untracked idle marker: {e:?}");
+            for zram in zram_devices.iter() {
+                if let Err(e) = marker.refresh(zram) {
+                    error!("failed to refresh untracked idle marker: {e:?}");
+                }
             }
         }
     }
@@ -328,14 +344,14 @@ fn handle_zram_recompression<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
 
 /// Return whether it is okay to refresh IdleMarker.
 fn handle_zram_writeback<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
-    zram: &Z,
+    zram_devices: &[Z],
     zram_writeback: &mut ZramWriteback,
     params: &mmd::zram::writeback::Params,
     suspend_history: &SuspendHistory,
     idle_marker: &dyn IdleMarker,
     atom: &mut ZramMaintenanceExecuted,
 ) -> bool {
-    let stats = match load_zram_writeback_stats(zram) {
+    let stats = match load_zram_writeback_stats(zram_devices) {
         Ok(v) => v,
         Err(e) => {
             error!("failed to load zram writeback stats: {e:?}");
@@ -346,8 +362,9 @@ fn handle_zram_writeback<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
     };
 
     let start = Instant::now();
+    let zram_device: Vec<&Z> = zram_devices.iter().collect();
     let result = zram_writeback.mark_and_flush_pages::<Z, M>(
-        zram,
+        &zram_device,
         params,
         &stats,
         suspend_history,
@@ -393,24 +410,26 @@ fn handle_zram_writeback<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
 
 fn handle_zram_process_writeback<Z: SysfsZramApi, T: TimeApi>(
     ctx: &Arc<Mutex<ZramContext<Z, T>>>,
-    per_process_ioctls: &PerProcessIoctls,
+    per_process_ioctls: &[PerProcessIoctls],
     pidfd: &OwnedFd,
 ) -> Result<u64, Option<ZramWritebackError>> {
-    let Some(params) = load_zram_writeback_params() else {
+    let mut ctx = ctx.lock().expect("mmd aborts on panics");
+    let ZramContext { zram_devices, ref mut zram_writeback, .. } = ctx.deref_mut();
+
+    let Some(params) = load_zram_writeback_params(zram_devices.len() as u64) else {
         info!("writeback disabled mid-operation");
         return Err(None);
     };
 
-    let mut ctx = ctx.lock().expect("mmd aborts on panics");
-    let ZramContext { zram, ref mut zram_writeback, .. } = ctx.deref_mut();
+    let zram_devices = zram_devices.iter().zip(per_process_ioctls.iter());
     zram_writeback
         .as_mut()
         .expect("writeback disappeared")
-        .writeback_process_zram_memory(zram, per_process_ioctls, &params, T::get_boot_time(), pidfd)
+        .writeback_process_zram_memory(zram_devices, &params, T::get_boot_time(), pidfd)
         .map_err(Some)
 }
 
-fn load_zram_writeback_params() -> Option<mmd::zram::writeback::Params> {
+fn load_zram_writeback_params(num_devices: u64) -> Option<mmd::zram::writeback::Params> {
     if !BoolProp::ZramWritebackEnabled.get(DEFAULT_ZRAM_WRITEBACK_ENABLED) {
         return None;
     }
@@ -419,37 +438,52 @@ fn load_zram_writeback_params() -> Option<mmd::zram::writeback::Params> {
     params.backoff_duration = SecondsProp::ZramWritebackBackoff.get(params.backoff_duration);
     params.min_idle = SecondsProp::ZramWritebackMinIdle.get(params.min_idle);
     params.max_idle = SecondsProp::ZramWritebackMaxIdle.get(params.max_idle);
-    params.huge_idle = BoolProp::ZramWritebackHugeIdleEnabled.get(params.huge_idle);
-    params.idle = BoolProp::ZramWritebackIdleEnabled.get(params.idle);
-    params.huge = BoolProp::ZramWritebackHugeEnabled.get(params.huge);
     params.min_bytes = U64Prop::ZramWritebackMinBytes.get(params.min_bytes);
     params.max_bytes = U64Prop::ZramWritebackMaxBytes.get(params.max_bytes);
     params.max_bytes_per_day = U64Prop::ZramWritebackMaxBytesPerDay.get(params.max_bytes_per_day);
+    for _idx in 0..num_devices {
+        let mut pdp = mmd::zram::writeback::PerDeviceParams::default();
+        pdp.huge_idle = BoolProp::ZramWritebackHugeIdleEnabled.get(pdp.huge_idle);
+        pdp.idle = BoolProp::ZramWritebackIdleEnabled.get(pdp.idle);
+        pdp.huge = BoolProp::ZramWritebackHugeEnabled.get(pdp.huge);
+        params.per_device_params.push(pdp)
+    }
     Some(params)
 }
 
 fn load_zram_writeback_stats<Z: SysfsZramApi>(
-    zram: &Z,
+    zram_devices: &[Z],
 ) -> anyhow::Result<mmd::zram::writeback::Stats> {
-    let mm_stat = mmd::zram::stats::ZramMmStat::load(zram).context("load mm_stat")?;
-    let bd_stat = mmd::zram::stats::ZramBdStat::load(zram).context("load bd_stat")?;
-    Ok(mmd::zram::writeback::Stats {
-        orig_data_size: mm_stat.orig_data_size,
-        current_writeback_pages_4k: bd_stat.bd_count_pages_4k,
-    })
+    let mut orig_data_size = 0;
+    let mut current_writeback_pages_4k = 0;
+    for zram in zram_devices {
+        let mm_stat = mmd::zram::stats::ZramMmStat::load(zram).context("load mm_stat")?;
+        let bd_stat = mmd::zram::stats::ZramBdStat::load(zram).context("load bd_stat")?;
+        orig_data_size += mm_stat.orig_data_size;
+        current_writeback_pages_4k += bd_stat.bd_count_pages_4k;
+    }
+    Ok(mmd::zram::writeback::Stats { orig_data_size, current_writeback_pages_4k })
 }
 
-fn load_zram_recompression_params() -> Option<mmd::zram::recompression::Params> {
-    if !BoolProp::ZramRecompressionEnabled.get(DEFAULT_ZRAM_RECOMPRESSION_ENABLED) {
-        return None;
-    }
-    let mut params = mmd::zram::recompression::Params::default();
-    params.backoff_duration = SecondsProp::ZramRecompressionBackoff.get(params.backoff_duration);
-    params.min_idle = SecondsProp::ZramRecompressionMinIdle.get(params.min_idle);
-    params.max_idle = SecondsProp::ZramRecompressionMaxIdle.get(params.max_idle);
-    params.huge_idle = BoolProp::ZramRecompressionHugeIdleEnabled.get(params.huge_idle);
-    params.idle = BoolProp::ZramRecompressionIdleEnabled.get(params.idle);
-    params.huge = BoolProp::ZramRecompressionHugeEnabled.get(params.huge);
-    params.threshold_bytes = U64Prop::ZramRecompressionThresholdBytes.get(params.threshold_bytes);
-    Some(params)
+fn load_zram_recompression_params(
+    num_devices: u64,
+) -> Vec<Option<mmd::zram::recompression::Params>> {
+    (0..num_devices)
+        .map(|_idx| {
+            if !BoolProp::ZramRecompressionEnabled.get(DEFAULT_ZRAM_RECOMPRESSION_ENABLED) {
+                return None;
+            }
+            let mut params = mmd::zram::recompression::Params::default();
+            params.backoff_duration =
+                SecondsProp::ZramRecompressionBackoff.get(params.backoff_duration);
+            params.min_idle = SecondsProp::ZramRecompressionMinIdle.get(params.min_idle);
+            params.max_idle = SecondsProp::ZramRecompressionMaxIdle.get(params.max_idle);
+            params.huge_idle = BoolProp::ZramRecompressionHugeIdleEnabled.get(params.huge_idle);
+            params.idle = BoolProp::ZramRecompressionIdleEnabled.get(params.idle);
+            params.huge = BoolProp::ZramRecompressionHugeEnabled.get(params.huge);
+            params.threshold_bytes =
+                U64Prop::ZramRecompressionThresholdBytes.get(params.threshold_bytes);
+            Some(params)
+        })
+        .collect()
 }

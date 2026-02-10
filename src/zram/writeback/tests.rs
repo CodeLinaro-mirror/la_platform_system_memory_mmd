@@ -116,7 +116,10 @@ fn mark_and_flush_pages() {
     mock.zram.expect_read_bd_stat().returning(|| Ok("0 0 0".to_string()));
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
-    let params = Params { huge_idle: true, idle: true, huge: true, ..Default::default() };
+    let params = Params {
+        per_device_params: vec![PerDeviceParams { huge_idle: true, idle: true, huge: true }],
+        ..Default::default()
+    };
     let stats = default_stats(&params);
     let suspend_history = SuspendHistory::new();
     let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
@@ -132,7 +135,7 @@ fn mark_and_flush_pages() {
 
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -160,7 +163,7 @@ fn mark_and_flush_pages_before_backoff() {
         ZramWriteback::new(DEFAULT_TOTAL_ZRAM_SIZE, DEFAULT_ZRAM_WRITEBACK_SIZE);
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -174,7 +177,7 @@ fn mark_and_flush_pages_before_backoff() {
 
     assert!(matches!(
         zram_writeback.mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -195,9 +198,7 @@ fn mark_and_flush_pages_after_backoff() {
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
     let params = Params {
-        huge_idle: true,
-        idle: true,
-        huge: true,
+        per_device_params: vec![PerDeviceParams { huge_idle: true, idle: true, huge: true }],
         backoff_duration: Duration::from_secs(100),
         ..Default::default()
     };
@@ -209,7 +210,7 @@ fn mark_and_flush_pages_after_backoff() {
         ZramWriteback::new(DEFAULT_TOTAL_ZRAM_SIZE, DEFAULT_ZRAM_WRITEBACK_SIZE);
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -227,7 +228,7 @@ fn mark_and_flush_pages_after_backoff() {
 
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -248,8 +249,7 @@ fn mark_and_flush_pages_idle_time() {
     mock.read_meminfo.expect().returning(|| Ok(meminfo.to_string()));
     mock.setup_default_writeback_limit_read();
     let params = Params {
-        huge_idle: true,
-        idle: true,
+        per_device_params: vec![PerDeviceParams { huge_idle: true, idle: true, huge: false }],
         min_idle: Duration::from_secs(3600),
         max_idle: Duration::from_secs(4000),
         ..Default::default()
@@ -264,7 +264,7 @@ fn mark_and_flush_pages_idle_time() {
 
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -305,7 +305,7 @@ fn mark_and_flush_pages_try_mark_idle_again() {
 
     assert!(matches!(
         zram_writeback.mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -320,7 +320,7 @@ fn mark_and_flush_pages_try_mark_idle_again() {
 
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -341,8 +341,7 @@ fn mark_and_flush_pages_idle_time_adjusted_by_suspend_duration() {
     mock.read_meminfo.expect().returning(|| Ok(meminfo.to_string()));
     mock.setup_default_writeback_limit_read();
     let params = Params {
-        huge_idle: true,
-        idle: true,
+        per_device_params: vec![PerDeviceParams { huge_idle: true, idle: true, huge: false }],
         min_idle: Duration::from_secs(3600),
         max_idle: Duration::from_secs(4000),
         ..Default::default()
@@ -359,7 +358,7 @@ fn mark_and_flush_pages_idle_time_adjusted_by_suspend_duration() {
 
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -389,7 +388,7 @@ fn mark_and_flush_pages_calculate_idle_failure() {
 
     assert!(matches!(
         zram_writeback.mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -419,7 +418,7 @@ fn mark_and_flush_pages_mark_idle_failure() {
 
     assert!(matches!(
         zram_writeback.mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -438,7 +437,10 @@ fn mark_and_flush_pages_skip_huge_idle() {
     mock.zram.expect_read_bd_stat().returning(|| Ok("0 0 0".to_string()));
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
-    let params = Params { huge_idle: false, idle: true, huge: true, ..Default::default() };
+    let params = Params {
+        per_device_params: vec![PerDeviceParams { huge_idle: false, idle: true, huge: true }],
+        ..Default::default()
+    };
     let stats = default_stats(&params);
     let suspend_history = SuspendHistory::new();
     let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
@@ -451,7 +453,7 @@ fn mark_and_flush_pages_skip_huge_idle() {
 
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -469,7 +471,10 @@ fn mark_and_flush_pages_skip_idle() {
     mock.zram.expect_read_bd_stat().returning(|| Ok("0 0 0".to_string()));
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
-    let params = Params { huge_idle: true, idle: false, huge: true, ..Default::default() };
+    let params = Params {
+        per_device_params: vec![PerDeviceParams { huge_idle: true, idle: false, huge: true }],
+        ..Default::default()
+    };
     let stats = default_stats(&params);
     let suspend_history = SuspendHistory::new();
     let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
@@ -482,7 +487,7 @@ fn mark_and_flush_pages_skip_idle() {
 
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -500,7 +505,10 @@ fn mark_and_flush_pages_skip_huge() {
     mock.zram.expect_read_bd_stat().returning(|| Ok("0 0 0".to_string()));
     mock.setup_default_meminfo();
     mock.setup_default_writeback_limit_read();
-    let params = Params { huge_idle: true, idle: true, huge: false, ..Default::default() };
+    let params = Params {
+        per_device_params: vec![PerDeviceParams { huge_idle: true, idle: true, huge: false }],
+        ..Default::default()
+    };
     let stats = default_stats(&params);
     let suspend_history = SuspendHistory::new();
     let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
@@ -513,7 +521,7 @@ fn mark_and_flush_pages_skip_huge() {
 
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -547,7 +555,7 @@ fn mark_and_flush_pages_write_limit_from_orig_data_size() {
 
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -582,7 +590,7 @@ fn mark_and_flush_pages_write_limit_capped_by_current_writeback_size() {
 
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -616,7 +624,7 @@ fn mark_and_flush_pages_write_limit_capped_by_min_pages() {
 
     assert!(matches!(
         zram_writeback.mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -652,7 +660,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit_with_no_log() {
 
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -669,7 +677,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit() {
     mock.zram.expect_set_idle().returning(|_| Ok(()));
     mock.setup_default_meminfo();
     let params = Params {
-        huge_idle: true,
+        per_device_params: vec![PerDeviceParams { huge_idle: true, ..Default::default() }],
         max_bytes: 600 * DEFAULT_PAGE_SIZE,
         min_bytes: 10 * DEFAULT_PAGE_SIZE,
         max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE,
@@ -692,7 +700,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit() {
 
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -706,7 +714,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit() {
 
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -724,7 +732,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit_expired() {
     mock.zram.expect_read_bd_stat().returning(|| Ok("0 0 0".to_string()));
     mock.setup_default_meminfo();
     let params = Params {
-        huge_idle: true,
+        per_device_params: vec![PerDeviceParams { huge_idle: true, ..Default::default() }],
         max_bytes: 600 * DEFAULT_PAGE_SIZE,
         min_bytes: 10 * DEFAULT_PAGE_SIZE,
         max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE,
@@ -745,7 +753,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit_expired() {
 
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -758,7 +766,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit_expired() {
     mock.zram.expect_write_writeback_limit().with(eq("100")).times(1).returning(|_| Ok(()));
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -775,7 +783,10 @@ fn mark_and_flush_pages_skip_on_write_limit() {
     mock.zram.expect_set_idle().returning(|_| Ok(()));
     mock.zram.expect_read_bd_stat().returning(|| Ok("0 0 0".to_string()));
     mock.setup_default_meminfo();
-    let params = Params { huge_idle: true, idle: true, huge: true, ..Default::default() };
+    let params = Params {
+        per_device_params: vec![PerDeviceParams { huge_idle: true, idle: true, huge: true }],
+        ..Default::default()
+    };
     let stats = default_stats(&params);
     let suspend_history = SuspendHistory::new();
     let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
@@ -792,7 +803,7 @@ fn mark_and_flush_pages_skip_on_write_limit() {
 
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -810,7 +821,7 @@ fn mark_and_flush_pages_skip_next_by_daily_limit() {
     mock.zram.expect_set_idle().returning(|_| Ok(()));
     mock.setup_default_meminfo();
     let params = Params {
-        huge_idle: true,
+        per_device_params: vec![PerDeviceParams { huge_idle: true, ..Default::default() }],
         max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE,
         ..Default::default()
     };
@@ -829,7 +840,7 @@ fn mark_and_flush_pages_skip_next_by_daily_limit() {
     mock.zram.expect_read_writeback_limit().returning(|| Ok("0\n".to_string()));
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -842,7 +853,7 @@ fn mark_and_flush_pages_skip_next_by_daily_limit() {
     mock.zram.expect_write_writeback_limit().times(0);
     assert!(matches!(
         zram_writeback.mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -861,7 +872,7 @@ fn mark_and_flush_pages_skip_next_by_daily_limit() {
     // writeback succeeds 24 hours after.
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -877,7 +888,7 @@ fn mark_and_flush_pages_fails_to_record_history_by_writeback_error() {
     mock.zram.expect_set_idle().returning(|_| Ok(()));
     mock.setup_default_meminfo();
     let params = Params {
-        huge_idle: true,
+        per_device_params: vec![PerDeviceParams { huge_idle: true, ..Default::default() }],
         max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE,
         ..Default::default()
     };
@@ -896,7 +907,7 @@ fn mark_and_flush_pages_fails_to_record_history_by_writeback_error() {
     mock.zram.expect_writeback().times(1).returning(|_| Err(std::io::Error::other("error")));
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -913,7 +924,7 @@ fn mark_and_flush_pages_fails_to_record_history_by_writeback_error() {
     mock.zram.expect_writeback().returning(|_| Ok(()));
     zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -931,7 +942,7 @@ fn mark_and_flush_pages_fails_to_record_history_by_limit_load_error() {
     mock.zram.expect_set_idle().returning(|_| Ok(()));
     mock.setup_default_meminfo();
     let params = Params {
-        huge_idle: true,
+        per_device_params: vec![PerDeviceParams { huge_idle: true, ..Default::default() }],
         max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE,
         ..Default::default()
     };
@@ -949,7 +960,7 @@ fn mark_and_flush_pages_fails_to_record_history_by_limit_load_error() {
     mock.zram.expect_read_writeback_limit().returning(|| Err(std::io::Error::other("error")));
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -962,7 +973,7 @@ fn mark_and_flush_pages_fails_to_record_history_by_limit_load_error() {
     mock.zram.expect_write_writeback_limit().times(0);
     assert!(matches!(
         zram_writeback.mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -980,7 +991,7 @@ fn mark_and_flush_pages_eio_due_consuming_writeback_limit() {
     mock.zram.expect_set_idle().returning(|_| Ok(()));
     mock.setup_default_meminfo();
     let params = Params {
-        huge_idle: true,
+        per_device_params: vec![PerDeviceParams { huge_idle: true, ..Default::default() }],
         max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE,
         ..Default::default()
     };
@@ -999,7 +1010,7 @@ fn mark_and_flush_pages_eio_due_consuming_writeback_limit() {
     // EIO with zero writeback limit is not considered as an error.
     assert!(zram_writeback
         .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -1012,7 +1023,7 @@ fn mark_and_flush_pages_eio_due_consuming_writeback_limit() {
     mock.zram.expect_write_writeback_limit().times(0);
     assert!(matches!(
         zram_writeback.mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-            &mock.zram,
+            &[&mock.zram],
             &params,
             &stats,
             &suspend_history,
@@ -1030,9 +1041,7 @@ fn mark_and_flush_pages_output_details() {
     mock.zram.expect_set_idle().returning(|_| Ok(()));
     mock.setup_default_meminfo();
     let params = Params {
-        huge_idle: true,
-        idle: true,
-        huge: true,
+        per_device_params: vec![PerDeviceParams { huge_idle: true, idle: true, huge: true }],
         max_bytes: 600 * DEFAULT_PAGE_SIZE,
         min_bytes: 10 * DEFAULT_PAGE_SIZE,
         max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE,
@@ -1058,7 +1067,7 @@ fn mark_and_flush_pages_output_details() {
     mock.zram.expect_read_writeback_limit().times(1).returning(|| Ok("35\n".to_string()));
 
     let result = zram_writeback.mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
-        &mock.zram,
+        &[&mock.zram],
         &params,
         &stats,
         &suspend_history,
@@ -1073,4 +1082,135 @@ fn mark_and_flush_pages_output_details() {
     assert_eq!(details.huge_idle.written_pages_4k, 10);
     assert_eq!(details.idle.written_pages_4k, 20);
     assert_eq!(details.huge.written_pages_4k, 25);
+}
+
+#[test]
+fn mark_and_flush_pages_multiple_devices() {
+    let mut mock = MockContext::new();
+    mock.zram.expect_writeback().returning(|_| Ok(()));
+    mock.zram.expect_set_idle().returning(|_| Ok(()));
+    let mut zram2 = MockSysfsZramApi::new();
+    zram2.expect_writeback().returning(|_| Ok(()));
+    zram2.expect_set_idle().returning(|_| Ok(()));
+    mock.setup_default_meminfo();
+    let params = Params {
+        max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE,
+        max_bytes: 100 * DEFAULT_PAGE_SIZE,
+        min_bytes: 100 * DEFAULT_PAGE_SIZE,
+        per_device_params: vec![
+            PerDeviceParams { huge_idle: true, idle: false, huge: false },
+            PerDeviceParams { huge_idle: true, idle: true, huge: false },
+        ],
+        ..Default::default()
+    };
+    let stats = Stats { orig_data_size: 500 * DEFAULT_PAGE_SIZE, ..Default::default() };
+    let suspend_history = SuspendHistory::new();
+    let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
+    let mut zram_writeback = ZramWriteback::new(500 * DEFAULT_PAGE_SIZE, 100 * DEFAULT_PAGE_SIZE);
+
+    // Start writeback on first device
+    mock.zram.expect_write_writeback_limit().with(eq("100")).times(1).returning(|_| Ok(()));
+    mock.zram.expect_read_writeback_limit().times(1).returning(|| Ok("100\n".to_string()));
+
+    // 75 huge_idle pages were written back.
+    mock.zram.expect_read_bd_stat().times(1).returning(|| Ok("0 0 0".to_string()));
+    mock.zram.expect_read_writeback_limit().times(1).returning(|| Ok("25\n".to_string()));
+    mock.zram.expect_read_bd_stat().times(1).returning(|| Ok("75 0 75".to_string()));
+
+    // Start writeback on second device
+    zram2.expect_write_writeback_limit().with(eq("25")).times(1).returning(|_| Ok(()));
+    zram2.expect_read_writeback_limit().times(1).returning(|| Ok("25\n".to_string()));
+
+    // 10 huge_idle pages were written back.
+    zram2.expect_read_bd_stat().times(1).returning(|| Ok("0 0 0".to_string()));
+    zram2.expect_read_writeback_limit().times(1).returning(|| Ok("15\n".to_string()));
+    zram2.expect_read_bd_stat().times(1).returning(|| Ok("10 0 10".to_string()));
+
+    // 10 idle pages were written back.
+    zram2.expect_read_bd_stat().times(1).returning(|| Ok("10 10 10".to_string()));
+    zram2.expect_read_writeback_limit().times(1).returning(|| Ok("5\n".to_string()));
+    zram2.expect_read_bd_stat().times(1).returning(|| Ok("20 0 20".to_string()));
+
+    let result = zram_writeback.mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
+        &[&mock.zram, &zram2],
+        &params,
+        &stats,
+        &suspend_history,
+        &idle_marker,
+        TimeApiImpl::get_boot_time(),
+    );
+    assert!(result.is_ok());
+    let details = result.unwrap();
+    assert_eq!(details.limit.as_ref().unwrap().pages_4k, 100);
+    assert_eq!(details.limit.as_ref().unwrap().daily_pages_4k, 100);
+    assert_eq!(details.limit.as_ref().unwrap().actual_pages_4k, 100);
+    assert_eq!(details.huge_idle.written_pages_4k, 85);
+    assert_eq!(details.idle.written_pages_4k, 10);
+    assert_eq!(details.huge.written_pages_4k, 0);
+}
+
+#[test]
+fn mark_and_flush_pages_multiple_devices_limit() {
+    let mut mock = MockContext::new();
+    mock.zram.expect_writeback().returning(|_| Ok(()));
+    mock.zram.expect_set_idle().returning(|_| Ok(()));
+    let mut zram2 = MockSysfsZramApi::new();
+    zram2.expect_writeback().returning(|_| Ok(()));
+    zram2.expect_set_idle().returning(|_| Ok(()));
+    mock.setup_default_meminfo();
+    let params = Params {
+        max_bytes_per_day: 100 * DEFAULT_PAGE_SIZE,
+        max_bytes: 90 * DEFAULT_PAGE_SIZE,
+        min_bytes: 90 * DEFAULT_PAGE_SIZE,
+        per_device_params: vec![
+            PerDeviceParams { huge_idle: true, idle: false, huge: false },
+            PerDeviceParams { huge_idle: true, idle: true, huge: false },
+        ],
+        ..Default::default()
+    };
+    let stats = Stats { orig_data_size: 500 * DEFAULT_PAGE_SIZE, ..Default::default() };
+    let suspend_history = SuspendHistory::new();
+    let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
+    let mut zram_writeback = ZramWriteback::new(500 * DEFAULT_PAGE_SIZE, 100 * DEFAULT_PAGE_SIZE);
+
+    // Start writeback on first device
+    mock.zram.expect_write_writeback_limit().with(eq("90")).times(1).returning(|_| Ok(()));
+    mock.zram.expect_read_writeback_limit().times(1).returning(|| Ok("90\n".to_string()));
+
+    // 75 huge_idle pages were written back.
+    mock.zram.expect_read_bd_stat().times(1).returning(|| Ok("0 0 0".to_string()));
+    mock.zram.expect_read_writeback_limit().times(1).returning(|| Ok("25\n".to_string()));
+    mock.zram.expect_read_bd_stat().times(1).returning(|| Ok("75 0 75".to_string()));
+
+    // Start writeback on second device
+    zram2.expect_write_writeback_limit().with(eq("15")).times(1).returning(|_| Ok(()));
+    zram2.expect_read_writeback_limit().times(1).returning(|| Ok("15\n".to_string()));
+
+    // 10 huge_idle pages were written back.
+    zram2.expect_read_bd_stat().times(1).returning(|| Ok("0 0 0".to_string()));
+    zram2.expect_read_writeback_limit().times(1).returning(|| Ok("5\n".to_string()));
+    zram2.expect_read_bd_stat().times(1).returning(|| Ok("10 0 10".to_string()));
+
+    // 5 idle pages were written back.
+    zram2.expect_read_bd_stat().times(1).returning(|| Ok("10 10 10".to_string()));
+    zram2.expect_read_writeback_limit().times(1).returning(|| Ok("0\n".to_string()));
+    zram2.expect_read_bd_stat().times(1).returning(|| Ok("15 0 15".to_string()));
+
+    let result = zram_writeback.mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
+        &[&mock.zram, &zram2],
+        &params,
+        &stats,
+        &suspend_history,
+        &idle_marker,
+        TimeApiImpl::get_boot_time(),
+    );
+    println!("{:?}", result);
+    assert!(result.is_ok());
+    let details = result.unwrap();
+    assert_eq!(details.limit.as_ref().unwrap().pages_4k, 90);
+    assert_eq!(details.limit.as_ref().unwrap().daily_pages_4k, 100);
+    assert_eq!(details.limit.as_ref().unwrap().actual_pages_4k, 90);
+    assert_eq!(details.huge_idle.written_pages_4k, 85);
+    assert_eq!(details.idle.written_pages_4k, 5);
+    assert_eq!(details.huge.written_pages_4k, 0);
 }
