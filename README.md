@@ -35,6 +35,8 @@ mmd ZRAM setup can be configured using following system properties:
     number N, devices zram0..zramN must be present before the system sets
     `sys.boot_completed=1`. Properties on the [per-zram device properties list](#per-zram-device-properties)
     can be configured on a per-zram device basis. Default = `1`.
+*   `mmd.zram.device_priority`: Priority values to pass when calling
+     swapon. Default = unset.
 *   `mmd.zram.comp_algorithm`: ZRAM compression algorithm. Kernel default
     compression algorithm will be used if not specified[^zram-comp-algo].
 *   `mmd.zram.size`: ZRAM device size in bytes, or a percentage of device RAM
@@ -134,6 +136,7 @@ properties are:
 
 *    `mmd.zram.size`
 *    `mmd.zram.comp_algorithm`
+*    `mmd.zram.device_priority`
 *    `mmd.zram.recompression.enabled`
 *    `mmd.zram.recompression.huge_idle.enabled`
 *    `mmd.zram.recompression.idle.enabled`

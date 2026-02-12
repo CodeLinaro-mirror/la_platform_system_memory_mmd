@@ -109,12 +109,12 @@ fn activate_success() {
         .in_sequence(&mut seq);
     mock.swapon
         .expect()
-        .with(eq(std::ffi::CString::new("/dev/block/zram0").unwrap()))
+        .with(eq(std::ffi::CString::new("/dev/block/zram0").unwrap()), eq(None))
         .times(1)
-        .returning(|_| Ok(()))
+        .returning(|_, _| Ok(()))
         .in_sequence(&mut seq);
 
-    assert!(activate_zram::<MockSysfsZramApi, MockSetupApi>(&mock.zram, zram_size).is_ok());
+    assert!(activate_zram::<MockSysfsZramApi, MockSetupApi>(&mock.zram, zram_size, None).is_ok());
 }
 
 #[test]
@@ -124,7 +124,7 @@ fn activate_failed_update_size() {
     mock.zram.expect_write_disksize().returning(|_| Err(std::io::Error::other("error")));
 
     assert!(matches!(
-        activate_zram::<MockSysfsZramApi, MockSetupApi>(&mock.zram, DEFAULT_ZRAM_SIZE),
+        activate_zram::<MockSysfsZramApi, MockSetupApi>(&mock.zram, DEFAULT_ZRAM_SIZE, None),
         Err(ZramActivationError::UpdateZramDiskSize(_))
     ));
 }
@@ -137,7 +137,7 @@ fn activate_failed_mkswap() {
     mock.mkswap.expect().returning(|_| Ok(failure_command_output()));
 
     assert!(matches!(
-        activate_zram::<MockSysfsZramApi, MockSetupApi>(&mock.zram, DEFAULT_ZRAM_SIZE),
+        activate_zram::<MockSysfsZramApi, MockSetupApi>(&mock.zram, DEFAULT_ZRAM_SIZE, None),
         Err(ZramActivationError::MkSwap(_))
     ));
 }
@@ -148,10 +148,10 @@ fn activate_failed_swapon() {
     mock.zram.expect_idx().returning(|| 0);
     mock.zram.expect_write_disksize().returning(|_| Ok(()));
     mock.mkswap.expect().returning(|_| Ok(success_command_output()));
-    mock.swapon.expect().returning(|_| Err(std::io::Error::other("error")));
+    mock.swapon.expect().returning(|_, _| Err(std::io::Error::other("error")));
 
     assert!(matches!(
-        activate_zram::<MockSysfsZramApi, MockSetupApi>(&mock.zram, DEFAULT_ZRAM_SIZE),
+        activate_zram::<MockSysfsZramApi, MockSetupApi>(&mock.zram, DEFAULT_ZRAM_SIZE, None),
         Err(ZramActivationError::SwapOn(_))
     ));
 }

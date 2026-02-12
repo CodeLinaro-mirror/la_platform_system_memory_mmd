@@ -198,6 +198,8 @@ define_flag_enum! {
         Map = std::convert::identity;
         PropClass = PerDevice;
         variants {
+            /// Priority value to pass to swapon.
+            ZramDevicePriority => "zram.device_priority",
             /// Minimum size in bytes of a compresed page in zram to be
             /// eligible for recompression.
             ZramRecompressionThresholdBytes => "zram.recompression.threshold_bytes",

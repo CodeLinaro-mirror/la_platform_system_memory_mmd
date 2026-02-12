@@ -36,13 +36,18 @@ use crate::zram::SysfsZramApi;
 const MKSWAP_BIN_PATH: &str = "/system/bin/mkswap";
 const PROC_SWAPS_PATH: &str = "/proc/swaps";
 
+// Constants not defined in rust's libc, copied from bionic instead.
+const SWAP_FLAG_PREFER: i32 = 0x8000;
+const SWAP_FLAG_PRIO_MASK: i32 = 0x7fff;
+const SWAP_FLAG_PRIO_SHIFT: i32 = 0;
+
 /// [SetupApi] is the mockable interface for swap operations.
 #[cfg_attr(any(test, feature = "test_utils"), mockall::automock)]
 pub trait SetupApi {
     /// Set up zram swap device, returning whether the command succeeded and its output.
     fn mkswap(device_path: &str) -> io::Result<std::process::Output>;
     /// Specify the zram swap device.
-    fn swapon(device_path: &std::ffi::CStr) -> io::Result<()>;
+    fn swapon(device_path: &std::ffi::CStr, priority: Option<u64>) -> io::Result<()>;
     /// Read swaps areas in use.
     fn read_swap_areas() -> io::Result<String>;
     /// Set up a new loop device for a backing file with size.
@@ -60,9 +65,12 @@ impl SetupApi for SetupApiImpl {
         std::process::Command::new(MKSWAP_BIN_PATH).arg(device_path).output()
     }
 
-    fn swapon(device_path: &std::ffi::CStr) -> io::Result<()> {
+    fn swapon(device_path: &std::ffi::CStr, priority: Option<u64>) -> io::Result<()> {
+        let flags = priority.map_or(0, |p| {
+            SWAP_FLAG_PREFER | (((p as i32) & SWAP_FLAG_PRIO_MASK) << SWAP_FLAG_PRIO_SHIFT)
+        });
         // SAFETY: device_path is a nul-terminated string.
-        let res = unsafe { libc::swapon(device_path.as_ptr(), 0) };
+        let res = unsafe { libc::swapon(device_path.as_ptr(), flags) };
         if res == 0 {
             Ok(())
         } else {
@@ -130,6 +138,7 @@ pub enum ZramActivationError {
 pub fn activate_zram<Z: SysfsZramApi, S: SetupApi>(
     zram: &Z,
     zram_size: u64,
+    priority: Option<u64>,
 ) -> Result<(), ZramActivationError> {
     zram.write_disksize(&zram_size.to_string()).map_err(ZramActivationError::UpdateZramDiskSize)?;
     let path = format!("/dev/block/zram{}", zram.idx());
@@ -140,7 +149,7 @@ pub fn activate_zram<Z: SysfsZramApi, S: SetupApi>(
 
     let zram_device_path_cstring =
         std::ffi::CString::new(path).expect("device path should have no nul characters");
-    S::swapon(&zram_device_path_cstring).map_err(ZramActivationError::SwapOn)?;
+    S::swapon(&zram_device_path_cstring, priority).map_err(ZramActivationError::SwapOn)?;
 
     Ok(())
 }

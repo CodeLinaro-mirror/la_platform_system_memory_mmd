@@ -51,6 +51,7 @@ use mmd_android::properties::is_zram_enabled;
 use mmd_android::properties::BoolProp;
 use mmd_android::properties::PerDeviceBoolProp;
 use mmd_android::properties::PerDeviceStringProp;
+use mmd_android::properties::PerDeviceU64Prop;
 use mmd_android::properties::U64Prop;
 use nix::sys::statvfs::statvfs;
 use rustutils::android::system_properties;
@@ -429,7 +430,11 @@ fn setup_zram(
         }
     }
 
-    let activate_result = activate_zram::<SysfsZramApiImpl, SetupApiImpl>(zram, zram_size);
+    let priority = PerDeviceU64Prop::ZramDevicePriority.get(zram.idx(), u64::MAX);
+    let priority = if priority != u64::MAX { Some(priority) } else { None };
+
+    let activate_result =
+        activate_zram::<SysfsZramApiImpl, SetupApiImpl>(zram, zram_size, priority);
     update_zram_setup_metrics(zram_setup_atom, &activate_result);
     activate_result?;
     // u64 bytes in MiB should fit int64.
