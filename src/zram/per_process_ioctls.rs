@@ -12,42 +12,48 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! This module provides a rust API for zram's per-process ioctls.
+
 use std::fs::OpenOptions;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
 
-use nix::ioctl_readwrite;
+mod internal {
+    use nix::ioctl_readwrite;
 
-#[repr(C)]
-struct zram_android_ioc_data_process_writeback {
-    pidfd: u64,
-    written_bytes: u64,
+    #[repr(C)]
+    pub struct zram_android_ioc_data_process_writeback {
+        pub pidfd: u64,
+        pub written_bytes: u64,
+    }
+
+    // The ioctl magic and command number
+    const ZRAM_ANDROID_IOC_MAGIC: u8 = 0xBB;
+    const ZRAM_ANDROID_IOC_PROCESS_WRITEBACK_CMD: u8 = 1;
+
+    ioctl_readwrite!(
+        zram_android_ioc_process_writeback,
+        ZRAM_ANDROID_IOC_MAGIC,
+        ZRAM_ANDROID_IOC_PROCESS_WRITEBACK_CMD,
+        zram_android_ioc_data_process_writeback
+    );
 }
 
-// The ioctl magic and command number
-const ZRAM_ANDROID_IOC_MAGIC: u8 = 0xBB;
-const ZRAM_ANDROID_IOC_PROCESS_WRITEBACK_CMD: u8 = 1;
-
-ioctl_readwrite!(
-    zram_android_ioc_process_writeback,
-    ZRAM_ANDROID_IOC_MAGIC,
-    ZRAM_ANDROID_IOC_PROCESS_WRITEBACK_CMD,
-    zram_android_ioc_data_process_writeback
-);
-
+/// Struct that provides access to zram's per-process ioctls.
 pub struct PerProcessIoctls {
     zram_fd: OwnedFd,
 }
 
 impl PerProcessIoctls {
+    /// Construct a new PerProcessIoctls struct if supported by the kernel.
     pub fn try_new() -> io::Result<Option<PerProcessIoctls>> {
         let zram = OpenOptions::new().read(true).write(true).open("/dev/block/zram0")?;
         let zram_fd: OwnedFd = zram.into();
 
         // SAFETY: The ioctl doesn't close the borrowed fd and doesn't access any memory.
         let res = unsafe {
-            zram_android_ioc_process_writeback(zram_fd.as_raw_fd(), std::ptr::null_mut())
+            internal::zram_android_ioc_process_writeback(zram_fd.as_raw_fd(), std::ptr::null_mut())
         };
         match res {
             // Success means the ioctl somehow passed with a null argument. That
@@ -65,8 +71,9 @@ impl PerProcessIoctls {
         }
     }
 
+    /// Perform zram's per-process writeback operation on the process specified by pidfd.
     pub fn writeback(&self, pidfd: &OwnedFd) -> io::Result<u64> {
-        let mut args = zram_android_ioc_data_process_writeback {
+        let mut args = internal::zram_android_ioc_data_process_writeback {
             pidfd: pidfd.as_raw_fd() as u64,
             written_bytes: 0,
         };
@@ -74,7 +81,9 @@ impl PerProcessIoctls {
         // SAFETY: The ioctl doesn't close the borrowed fd. args is the correct type,
         // valid for the duration of the call since it is local, and not used by
         // the kernel after the ioctl returns.
-        let _ = unsafe { zram_android_ioc_process_writeback(self.zram_fd.as_raw_fd(), &mut args) }?;
+        let _ = unsafe {
+            internal::zram_android_ioc_process_writeback(self.zram_fd.as_raw_fd(), &mut args)
+        }?;
         Ok(args.written_bytes)
     }
 }

@@ -37,6 +37,7 @@ use mmd::os::MeminfoApiImpl;
 use mmd::suspend_history::SuspendHistory;
 use mmd::time::TimeApi;
 use mmd::zram::idle::IdleMarker;
+use mmd::zram::per_process_ioctls::PerProcessIoctls;
 use mmd::zram::recompression::Error as ZramRecompressionError;
 use mmd::zram::recompression::ZramRecompression;
 use mmd::zram::writeback::Error as ZramWritebackError;
@@ -81,24 +82,27 @@ fn invoke_process_writeback_callback(
 
 impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> MmdService<Z, T> {
     pub fn new(ctx: Arc<Mutex<ZramContext<Z, T>>>) -> Self {
-        let sender = if am_flags::enable_zram_writeback() {
+        let (sender, supports_process_memory_ops) = if am_flags::enable_zram_writeback() {
             let (sender, receiver) = channel();
+            let per_process_ioctls = match PerProcessIoctls::try_new() {
+                Ok(per_process_ioctls) => per_process_ioctls,
+                Err(err) => {
+                    warn!("Failed to initialize per-process ioctls {:?}", err);
+                    None
+                }
+            };
+            let supports_process_memory_ops = per_process_ioctls.is_some();
 
             // Spawn and detach a worker thread. The service will live for the
             // duration of the process, so joining isn't necessary.
             let ctx_ref = ctx.clone();
-            let _ = thread::spawn(|| do_work(ctx_ref, receiver));
-            Some(sender)
+            let _ = thread::spawn(|| do_work(ctx_ref, receiver, per_process_ioctls));
+
+            (Some(sender), supports_process_memory_ops)
         } else {
-            None
+            (None, false)
         };
 
-        let supports_process_memory_ops = ctx
-            .lock()
-            .expect("mmd aborts on panics")
-            .zram_writeback
-            .as_ref()
-            .is_some_and(|z| z.supports_process_memory_ops());
         Self { ctx, work_queue: sender, supports_process_memory_ops }
     }
 }
@@ -163,6 +167,7 @@ impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> IMmd for MmdService<Z, T> 
 fn do_work<Z: SysfsZramApi, T: TimeApi>(
     ctx: Arc<Mutex<ZramContext<Z, T>>>,
     work_queue: Receiver<WorkItem>,
+    per_process_ioctls: Option<PerProcessIoctls>,
 ) {
     loop {
         let work_item = match work_queue.recv() {
@@ -175,8 +180,10 @@ fn do_work<Z: SysfsZramApi, T: TimeApi>(
         match work_item {
             WorkItem::ZramMaintenance => do_zram_maintenance_and_stats::<Z, T>(&ctx),
             WorkItem::Writeback { pidfd, cb } => {
+                let per_process_ioctls =
+                    per_process_ioctls.as_ref().expect("inconsistent check before work dispatch");
                 let (status, bytes_written) =
-                    match handle_zram_process_writeback::<Z, T>(&ctx, &pidfd) {
+                    match handle_zram_process_writeback::<Z, T>(&ctx, per_process_ioctls, &pidfd) {
                         Ok(bytes_written) => (WritebackStatus::SUCCESS, bytes_written as i64),
                         Err(Some(ZramWritebackError::WritebackNoSpace)) => {
                             (WritebackStatus::FAILURE_DEVICE_FULL, 0)
@@ -378,6 +385,7 @@ fn handle_zram_writeback<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
 
 fn handle_zram_process_writeback<Z: SysfsZramApi, T: TimeApi>(
     ctx: &Arc<Mutex<ZramContext<Z, T>>>,
+    per_process_ioctls: &PerProcessIoctls,
     pidfd: &OwnedFd,
 ) -> Result<u64, Option<ZramWritebackError>> {
     let Some(params) = load_zram_writeback_params() else {
@@ -389,7 +397,7 @@ fn handle_zram_process_writeback<Z: SysfsZramApi, T: TimeApi>(
     ctx.zram_writeback
         .as_mut()
         .expect("writeback disappeared")
-        .writeback_process_zram_memory::<Z>(&params, T::get_boot_time(), pidfd)
+        .writeback_process_zram_memory::<Z>(per_process_ioctls, &params, T::get_boot_time(), pidfd)
         .map_err(Some)
 }
 
