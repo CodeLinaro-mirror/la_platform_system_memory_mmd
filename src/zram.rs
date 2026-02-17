@@ -23,10 +23,6 @@ pub mod writeback;
 
 use std::io;
 
-use nix::sys::stat::FchmodatFlags;
-use nix::sys::stat::Mode;
-use nix::unistd::User;
-
 // Files for zram general information
 const ZRAM_DISKSIZE_PATH: &str = "/sys/block/zram0/disksize";
 const ZRAM_MM_STAT_PATH: &str = "/sys/block/zram0/mm_stat";
@@ -102,31 +98,6 @@ pub trait SysfsZramApi: Send {
 
 /// The implementation of [SysfsZramApi].
 pub struct SysfsZramApiImpl;
-
-impl SysfsZramApiImpl {
-    /// Sets up permissions on zram related files.
-    pub fn setup_permissions() -> io::Result<()> {
-        let mmd = User::from_name("mmd")?.ok_or(io::Error::other("no mmd"))?;
-        let system = User::from_name("system")?.ok_or(io::Error::other("no system"))?;
-        let permission_updates = [
-            (ZRAM_RECOMPRESS_PATH, &mmd, Mode::from_bits_truncate(0o220)),
-            (ZRAM_WRITEBACK_LIMIT_PATH, &mmd, Mode::from_bits_truncate(0o664)),
-            (ZRAM_IDLE_PATH, &system, Mode::from_bits_truncate(0o220)),
-            (ZRAM_WRITEBACK_PATH, &system, Mode::from_bits_truncate(0o220)),
-            // To do per-process writeback, mmd needs read/write permissions to the
-            // zram device to issue the ioctl. Seccomp is used to restrict mmd to only
-            // ioctls and prevent reading/writing arbitrary swap data.
-            ("/dev/block/zram0", &mmd, Mode::from_bits_truncate(0o660)),
-        ];
-
-        for (path, uuid, mode) in permission_updates.iter() {
-            nix::unistd::chown(*path, None, Some(uuid.gid))?;
-            nix::sys::stat::fchmodat(None, *path, *mode, FchmodatFlags::FollowSymlink)?;
-        }
-
-        Ok(())
-    }
-}
 
 impl SysfsZramApi for SysfsZramApiImpl {
     fn read_disksize() -> io::Result<String> {
