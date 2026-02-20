@@ -356,6 +356,8 @@ fn setup_zram(zram_setup_atom: &mut ZramSetupExecuted) -> anyhow::Result<Option<
         return Ok(None);
     }
 
+    SysfsZramApiImpl::setup_permissions()?;
+
     let join_handle = if BoolProp::ZramWritebackEnabled.get(DEFAULT_ZRAM_WRITEBACK_ENABLED) {
         match setup_zram_writeback() {
             Ok((device_size, join_handle)) => {
