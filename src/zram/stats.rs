@@ -47,8 +47,8 @@ fn parse_next_optional<T: std::str::FromStr>(
 }
 
 /// Loads /sys/block/zram0/disksize
-pub fn load_total_zram_size<Z: SysfsZramApi>() -> Result<u64> {
-    let contents = Z::read_disksize()?;
+pub fn load_total_zram_size<Z: SysfsZramApi>(zram: &Z) -> Result<u64> {
+    let contents = zram.read_disksize()?;
     contents.trim().parse().map_err(|_| Error::Parse)
 }
 
@@ -86,8 +86,8 @@ pub struct ZramMmStat {
 
 impl ZramMmStat {
     /// Parse /sys/block/zram0/mm_stat.
-    pub fn load<Z: SysfsZramApi>() -> Result<Self> {
-        let contents = Z::read_mm_stat()?;
+    pub fn load<Z: SysfsZramApi>(zram: &Z) -> Result<Self> {
+        let contents = zram.read_mm_stat()?;
         let mut values = contents.split_whitespace();
         Ok(ZramMmStat {
             orig_data_size: parse_next(&mut values)?,
@@ -116,8 +116,8 @@ pub struct ZramBdStat {
 
 impl ZramBdStat {
     /// Parse /sys/block/zram0/bd_stat.
-    pub fn load<Z: SysfsZramApi>() -> Result<Self> {
-        let contents = Z::read_bd_stat()?;
+    pub fn load<Z: SysfsZramApi>(zram: &Z) -> Result<Self> {
+        let contents = zram.read_bd_stat()?;
         let mut values = contents.split_whitespace();
         Ok(ZramBdStat {
             bd_count_pages_4k: parse_next(&mut values)?,
@@ -142,8 +142,8 @@ pub struct ZramIoStat {
 
 impl ZramIoStat {
     /// Parse /sys/block/zram0/io_stat.
-    pub fn load<Z: SysfsZramApi>() -> Result<Self> {
-        let contents = Z::read_io_stat()?;
+    pub fn load<Z: SysfsZramApi>(zram: &Z) -> Result<Self> {
+        let contents = zram.read_io_stat()?;
         let mut values = contents.split_whitespace();
         Ok(ZramIoStat {
             failed_reads: parse_next(&mut values)?,

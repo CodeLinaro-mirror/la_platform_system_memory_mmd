@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use flags_rust::GetServerConfigurableFlag;
 use log::error;
+use log::warn;
 use rustutils::android::system_properties;
 
 const SERVER_CONFIG_NAMESPACE: &str = "mmd_native";
@@ -59,6 +60,7 @@ macro_rules! define_flag_enum {
             DefaultType = $default_type:ty;
             Raw = $raw_type:ty;
             Map = $mapper:expr;
+            PropClass = $style:ident;
             variants {
                 $(
                     $(#[$variant_attr:meta])*
@@ -86,14 +88,28 @@ macro_rules! define_flag_enum {
                 }
             }
 
-            /// Gets the value of the property using the implied `read` function.
-            pub fn get(&self, default: $default_type) -> $out_type {
-                if let Some(v) = read::<$raw_type>(self.flag_name()) {
-                    let mapper = $mapper;
-                    mapper(v)
-                } else {
-                    default.into()
-                }
+            define_flag_enum!(@impl_get $style, $out_type, $default_type, $raw_type, $mapper);
+        }
+    };
+    (@impl_get SingleValue, $out_type:ty, $default_type: ty, $raw_type:ty, $mapper:expr) => {
+        /// Gets the value of the property using the implied `read` function.
+        pub fn get(&self, default: $default_type) -> $out_type {
+            if let Some(v) = read::<$raw_type>(self.flag_name(), None) {
+                let mapper = $mapper;
+                mapper(v)
+            } else {
+                default.into()
+            }
+        }
+    };
+    (@impl_get PerDevice, $out_type:ty, $default_type: ty, $raw_type:ty, $mapper:expr) => {
+        /// Gets the value of the property using the implied `read` function.
+        pub fn get(&self, idx: u64, default: $default_type) -> $out_type {
+            if let Some(v) = read::<$raw_type>(self.flag_name(), Some(idx)) {
+                let mapper = $mapper;
+                mapper(v)
+            } else {
+                default.into()
             }
         }
     };
@@ -106,20 +122,34 @@ define_flag_enum! {
         DefaultType = bool;
         Raw = bool;
         Map = std::convert::identity;
+        PropClass = SingleValue;
         variants {
             /// Whether zram writeback should be enabled.
             ZramWritebackEnabled => "zram.writeback.enabled",
+            /// Whether zram writeback limit should be enabled.
+            ZramWritebackLimitEnabled => "zram.writeback.limit.enabled",
+            /// Whether to use the mmd.zram.writeback.nr_tags to initialize the
+            /// writeback device's queue depth.
+            ZramWritebackUseNrTagsProp => "zram.writeback.use_nr_tags_prop",
+        }
+    }
+}
+
+define_flag_enum! {
+    /// bool system properties for mmd.
+    pub enum PerDeviceBoolProp {
+        Output = bool;
+        DefaultType = bool;
+        Raw = bool;
+        Map = std::convert::identity;
+        PropClass = PerDevice;
+        variants {
             /// Whether zram huge idle page writeback should be enabled.
             ZramWritebackHugeIdleEnabled => "zram.writeback.huge_idle.enabled",
             /// Whether zram idle page writeback should be enabled.
             ZramWritebackIdleEnabled => "zram.writeback.idle.enabled",
             /// Whether zram huge page writeback should be enabled.
             ZramWritebackHugeEnabled => "zram.writeback.huge.enabled",
-            /// Whether zram writeback limit should be enabled.
-            ZramWritebackLimitEnabled => "zram.writeback.limit.enabled",
-            /// Whether to use the mmd.zram.writeback.nr_tags to initialize the
-            /// writeback device's queue depth.
-            ZramWritebackUseNrTagsProp => "zram.writeback.use_nr_tags_prop",
             /// Whether zram recompression should be enabled.
             ZramRecompressionEnabled => "zram.recompression.enabled",
             /// Whether zram recompression of huge idle pages should be enabled.
@@ -139,16 +169,16 @@ define_flag_enum! {
         DefaultType = u64;
         Raw = u64;
         Map = std::convert::identity;
+        PropClass = SingleValue;
         variants {
+            /// Number of zram devices to initialize.
+            ZramNumDevices =>"zram.num_devices",
             /// Minimum bytes to write back in 1 round.
             ZramWritebackMinBytes => "zram.writeback.min_bytes",
             /// Maximum bytes to write back in 1 round.
             ZramWritebackMaxBytes => "zram.writeback.max_bytes",
             /// Maximum bytes to write back in 1 day.
             ZramWritebackMaxBytesPerDay => "zram.writeback.max_bytes_per_day",
-            /// Minimum size in bytes of a compresed page in zram to be
-            /// eligible for recompression.
-            ZramRecompressionThresholdBytes => "zram.recompression.threshold_bytes",
             /// Minimum free disk space in MiB required to set up the
             /// writeback device.
             ZramWritebackMinFreeSpaceMib => "zram.writeback.min_free_space_mib",
@@ -160,12 +190,31 @@ define_flag_enum! {
 }
 
 define_flag_enum! {
+    /// u64 system properties for mmd.
+    pub enum PerDeviceU64Prop {
+        Output = u64;
+        DefaultType = u64;
+        Raw = u64;
+        Map = std::convert::identity;
+        PropClass = PerDevice;
+        variants {
+            /// Priority value to pass to swapon.
+            ZramDevicePriority => "zram.device_priority",
+            /// Minimum size in bytes of a compresed page in zram to be
+            /// eligible for recompression.
+            ZramRecompressionThresholdBytes => "zram.recompression.threshold_bytes",
+        }
+    }
+}
+
+define_flag_enum! {
     /// Duration system properties for mmd in seconds.
     pub enum SecondsProp {
         Output = Duration;
         DefaultType = Duration;
         Raw = u64;
         Map = Duration::from_secs;
+        PropClass = SingleValue;
         variants {
             /// Minimum interval between writeback attempts.
             ZramWritebackBackoff => "zram.writeback.backoff_seconds",
@@ -189,11 +238,12 @@ define_flag_enum! {
 
 define_flag_enum! {
     /// String system properties for mmd.
-    pub enum StringProp {
+    pub enum PerDeviceStringProp {
         Output = String;
         DefaultType = &str;
         Raw = String;
         Map = std::convert::identity;
+        PropClass = PerDevice;
         variants {
             /// Zram device size in bytes, or a percentage of device memory.
             ZramSize => "zram.size",
@@ -208,10 +258,26 @@ define_flag_enum! {
     }
 }
 
-fn read<T: FromStr>(flag_name: &str) -> Option<T> {
+fn parse_property_string<T: FromStr>(flag: &str, val: &str, idx: Option<u64>) -> Option<T> {
+    let vals: Vec<&str> = val.split(',').collect();
+    if vals.len() == 1 {
+        return vals[0].parse().ok();
+    }
+    if idx.is_none() && vals.len() != 1 {
+        warn!("Multiple values specified for single value {flag}, defaulting to first value");
+    }
+    let mut idx = idx.unwrap_or(0) as usize;
+    if idx >= vals.len() {
+        warn!("Insufficient number of values for {flag}, defaulting to first value");
+        idx = 0;
+    }
+    vals[idx].parse().ok()
+}
+
+fn read<T: FromStr>(flag_name: &str, idx: Option<u64>) -> Option<T> {
     let value = GetServerConfigurableFlag(SERVER_CONFIG_NAMESPACE, flag_name, "");
     if !value.is_empty() {
-        if let Ok(v) = value.parse() {
+        if let Some(v) = parse_property_string(flag_name, &value, idx) {
             return Some(v);
         }
         error!("failed to parse server config flag: {flag_name}={value}");
@@ -221,7 +287,7 @@ fn read<T: FromStr>(flag_name: &str) -> Option<T> {
     let property_name = generate_property_name(flag_name);
     match system_properties::read(&property_name) {
         Ok(Some(v)) => {
-            if let Ok(v) = v.parse() {
+            if let Some(v) = parse_property_string(flag_name, &v, idx) {
                 return Some(v);
             } else {
                 error!("failed to parse system property: {property_name}={v}");
@@ -260,6 +326,6 @@ mod tests {
 
     #[test]
     fn string_prop() {
-        StringProp::ZramSize.get("1%");
+        PerDeviceStringProp::ZramSize.get(0, "1%");
     }
 }
