@@ -7,6 +7,9 @@
   "postsubmit": [
     {
       "name": "libmmd_android_test"
+    },
+    {
+      "name": "mmd_unit_tests"
     }
   ]
 }
