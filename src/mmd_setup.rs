@@ -65,7 +65,7 @@ const DEFAULT_ZRAM_WRITEBACK_ENABLED: bool = false;
 const ZRAM_WRITEBACK_FILE_PATH: &str = "/data/per_boot/zram/zram_swap";
 
 // Default writeback device size of 1G.
-const DEFAULT_WRITEBACK_DEVICE_SIZE: u64 = 1 << 30;
+const DEFAULT_WRITEBACK_DEVICE_SIZE: &str = "1073741824";
 
 // Default minimum freespace for writeback file setup is 1.5G.
 const DEFAULT_WRITEBACK_MIN_FREE_SPACE_MIB: u64 = 1536;
@@ -131,7 +131,7 @@ fn setup_zram_writeback() -> Result<(u64, Option<JoinHandle<()>>), WritebackSetu
     }
 
     let backing_device_size_spec =
-        StringProp::ZramWritebackDeviceSize.get(&DEFAULT_WRITEBACK_DEVICE_SIZE);
+        StringProp::ZramWritebackDeviceSize.get(DEFAULT_WRITEBACK_DEVICE_SIZE);
     let partition_stat =
         statvfs("/data").context("failed to get /data partition stats").map_err(|e| {
             WritebackSetupError { source: e, reason: WritebackSetupResult::WritebackSetupParseSpec }
