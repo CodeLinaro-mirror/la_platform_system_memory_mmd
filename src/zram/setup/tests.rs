@@ -45,16 +45,12 @@ fn failure_command_output() -> std::process::Output {
 }
 
 struct MockContext<'a> {
-    write_disksize: crate::zram::__mock_MockSysfsZramApi_SysfsZramApi::__write_disksize::Context,
-    write_backing_dev:
-        crate::zram::__mock_MockSysfsZramApi_SysfsZramApi::__write_backing_dev::Context,
+    zram: MockSysfsZramApi,
     read_swap_areas: crate::zram::setup::__mock_MockSetupApi_SetupApi::__read_swap_areas::Context,
     mkswap: crate::zram::setup::__mock_MockSetupApi_SetupApi::__mkswap::Context,
     swapon: crate::zram::setup::__mock_MockSetupApi_SetupApi::__swapon::Context,
     attach_loop_device:
         crate::zram::setup::__mock_MockSetupApi_SetupApi::__attach_loop_device::Context,
-    read_comp_algorithm:
-        crate::zram::__mock_MockSysfsZramApi_SysfsZramApi::__read_comp_algorithm::Context,
     // Lock will be released after mock contexts are dropped.
     _setup_lock: LockResult<MutexGuard<'a, ()>>,
     _zram_lock: LockResult<MutexGuard<'a, ()>>,
@@ -65,13 +61,11 @@ impl MockContext<'_> {
         let _zram_lock = ZRAM_API_MTX.lock();
         let _setup_lock = SETUP_API_MTX.lock();
         Self {
-            write_disksize: MockSysfsZramApi::write_disksize_context(),
-            write_backing_dev: MockSysfsZramApi::write_backing_dev_context(),
+            zram: MockSysfsZramApi::new(),
             read_swap_areas: MockSetupApi::read_swap_areas_context(),
             mkswap: MockSetupApi::mkswap_context(),
             swapon: MockSetupApi::swapon_context(),
             attach_loop_device: MockSetupApi::attach_loop_device_context(),
-            read_comp_algorithm: MockSysfsZramApi::read_comp_algorithm_context(),
             _setup_lock,
             _zram_lock,
         }
@@ -97,63 +91,67 @@ fn is_zram_swap_activated_zram_on() {
 
 #[test]
 fn activate_success() {
-    let mock = MockContext::new();
+    let mut mock = MockContext::new();
+    mock.zram.expect_idx().returning(|| 0);
     let zram_size = 123456;
     let mut seq = Sequence::new();
-    mock.write_disksize
-        .expect()
+    mock.zram
+        .expect_write_disksize()
         .with(eq("123456"))
         .times(1)
         .returning(|_| Ok(()))
         .in_sequence(&mut seq);
     mock.mkswap
         .expect()
-        .with(eq(ZRAM_DEVICE_PATH))
+        .with(eq("/dev/block/zram0"))
         .times(1)
         .returning(|_| Ok(success_command_output()))
         .in_sequence(&mut seq);
     mock.swapon
         .expect()
-        .with(eq(std::ffi::CString::new(ZRAM_DEVICE_PATH).unwrap()))
+        .with(eq(std::ffi::CString::new("/dev/block/zram0").unwrap()), eq(None))
         .times(1)
-        .returning(|_| Ok(()))
+        .returning(|_, _| Ok(()))
         .in_sequence(&mut seq);
 
-    assert!(activate_zram::<MockSysfsZramApi, MockSetupApi>(zram_size).is_ok());
+    assert!(activate_zram::<MockSysfsZramApi, MockSetupApi>(&mock.zram, zram_size, None).is_ok());
 }
 
 #[test]
 fn activate_failed_update_size() {
-    let mock = MockContext::new();
-    mock.write_disksize.expect().returning(|_| Err(std::io::Error::other("error")));
+    let mut mock = MockContext::new();
+    mock.zram.expect_idx().returning(|| 0);
+    mock.zram.expect_write_disksize().returning(|_| Err(std::io::Error::other("error")));
 
     assert!(matches!(
-        activate_zram::<MockSysfsZramApi, MockSetupApi>(DEFAULT_ZRAM_SIZE),
+        activate_zram::<MockSysfsZramApi, MockSetupApi>(&mock.zram, DEFAULT_ZRAM_SIZE, None),
         Err(ZramActivationError::UpdateZramDiskSize(_))
     ));
 }
 
 #[test]
 fn activate_failed_mkswap() {
-    let mock = MockContext::new();
-    mock.write_disksize.expect().returning(|_| Ok(()));
+    let mut mock = MockContext::new();
+    mock.zram.expect_idx().returning(|| 0);
+    mock.zram.expect_write_disksize().returning(|_| Ok(()));
     mock.mkswap.expect().returning(|_| Ok(failure_command_output()));
 
     assert!(matches!(
-        activate_zram::<MockSysfsZramApi, MockSetupApi>(DEFAULT_ZRAM_SIZE),
+        activate_zram::<MockSysfsZramApi, MockSetupApi>(&mock.zram, DEFAULT_ZRAM_SIZE, None),
         Err(ZramActivationError::MkSwap(_))
     ));
 }
 
 #[test]
 fn activate_failed_swapon() {
-    let mock = MockContext::new();
-    mock.write_disksize.expect().returning(|_| Ok(()));
+    let mut mock = MockContext::new();
+    mock.zram.expect_idx().returning(|| 0);
+    mock.zram.expect_write_disksize().returning(|_| Ok(()));
     mock.mkswap.expect().returning(|_| Ok(success_command_output()));
-    mock.swapon.expect().returning(|_| Err(std::io::Error::other("error")));
+    mock.swapon.expect().returning(|_, _| Err(std::io::Error::other("error")));
 
     assert!(matches!(
-        activate_zram::<MockSysfsZramApi, MockSetupApi>(DEFAULT_ZRAM_SIZE),
+        activate_zram::<MockSysfsZramApi, MockSetupApi>(&mock.zram, DEFAULT_ZRAM_SIZE, None),
         Err(ZramActivationError::SwapOn(_))
     ));
 }
@@ -188,11 +186,11 @@ fn set_up_zram_backing_device_success() {
 
 #[test]
 fn set_up_zram_backing_device_failed_to_create_backing_file() {
-    let mock = MockContext::new();
+    let mut mock = MockContext::new();
     let backing_file_path = Path::new("/dev/null");
 
     mock.attach_loop_device.expect().times(0);
-    mock.write_backing_dev.expect().times(0);
+    mock.zram.expect_write_backing_dev().times(0);
 
     assert!(matches!(
         create_zram_writeback_device::<MockSetupApi>(
@@ -205,13 +203,13 @@ fn set_up_zram_backing_device_failed_to_create_backing_file() {
 
 #[test]
 fn set_up_zram_backing_device_failed_to_create_backing_device() {
-    let mock = MockContext::new();
+    let mut mock = MockContext::new();
     let backing_file = tempfile::NamedTempFile::new().unwrap();
 
     mock.attach_loop_device
         .expect()
         .returning(|_, _| Err(anyhow::anyhow!("failed to create loop device")));
-    mock.write_backing_dev.expect().times(0);
+    mock.zram.expect_write_backing_dev().times(0);
 
     assert!(matches!(
         create_zram_writeback_device::<MockSetupApi>(
@@ -226,45 +224,45 @@ fn set_up_zram_backing_device_failed_to_create_backing_device() {
 #[test]
 fn enable_zram_writeback_limit_success() {
     let _m = ZRAM_API_MTX.lock();
-    let mock = MockSysfsZramApi::write_writeback_limit_enable_context();
+    let mut mock = MockSysfsZramApi::new();
 
-    mock.expect().with(eq("1")).times(1).returning(|_| Ok(()));
+    mock.expect_write_writeback_limit_enable().with(eq("1")).times(1).returning(|_| Ok(()));
 
-    assert!(enable_zram_writeback_limit::<MockSysfsZramApi>().is_ok());
+    assert!(enable_zram_writeback_limit(&mock).is_ok());
 }
 
 #[test]
 fn get_supported_compression_algorithms_multiple() {
-    let mock = MockContext::new();
-    mock.read_comp_algorithm.expect().returning(|| Ok("[lzo] lz4 zstd lzo-rle".to_string()));
+    let mut mock = MockContext::new();
+    mock.zram.expect_read_comp_algorithm().returning(|| Ok("[lzo] lz4 zstd lzo-rle".to_string()));
 
-    let algorithms = get_supported_compression_algorithms::<MockSysfsZramApi>().unwrap();
+    let algorithms = get_supported_compression_algorithms(&mock.zram).unwrap();
     assert_eq!(algorithms, vec!["lzo", "lz4", "zstd", "lzo-rle"]);
 }
 
 #[test]
 fn get_supported_compression_algorithms_single() {
-    let mock = MockContext::new();
-    mock.read_comp_algorithm.expect().returning(|| Ok("[zstd]".to_string()));
+    let mut mock = MockContext::new();
+    mock.zram.expect_read_comp_algorithm().returning(|| Ok("[zstd]".to_string()));
 
-    let algorithms = get_supported_compression_algorithms::<MockSysfsZramApi>().unwrap();
+    let algorithms = get_supported_compression_algorithms(&mock.zram).unwrap();
     assert_eq!(algorithms, vec!["zstd"]);
 }
 
 #[test]
 fn get_supported_compression_algorithms_empty() {
-    let mock = MockContext::new();
-    mock.read_comp_algorithm.expect().returning(|| Ok("".to_string()));
+    let mut mock = MockContext::new();
+    mock.zram.expect_read_comp_algorithm().returning(|| Ok("".to_string()));
 
-    let algorithms = get_supported_compression_algorithms::<MockSysfsZramApi>().unwrap();
+    let algorithms = get_supported_compression_algorithms(&mock.zram).unwrap();
     assert!(algorithms.is_empty());
 }
 
 #[test]
 fn get_supported_compression_algorithms_read_error() {
-    let mock = MockContext::new();
-    mock.read_comp_algorithm.expect().returning(|| Err(io::Error::other("read failed")));
+    let mut mock = MockContext::new();
+    mock.zram.expect_read_comp_algorithm().returning(|| Err(io::Error::other("read failed")));
 
-    let result = get_supported_compression_algorithms::<MockSysfsZramApi>();
+    let result = get_supported_compression_algorithms(&mock.zram);
     assert!(result.is_err());
 }

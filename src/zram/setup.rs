@@ -34,8 +34,12 @@ use crate::os::fallocate;
 use crate::zram::SysfsZramApi;
 
 const MKSWAP_BIN_PATH: &str = "/system/bin/mkswap";
-const ZRAM_DEVICE_PATH: &str = "/dev/block/zram0";
 const PROC_SWAPS_PATH: &str = "/proc/swaps";
+
+// Constants not defined in rust's libc, copied from bionic instead.
+const SWAP_FLAG_PREFER: i32 = 0x8000;
+const SWAP_FLAG_PRIO_MASK: i32 = 0x7fff;
+const SWAP_FLAG_PRIO_SHIFT: i32 = 0;
 
 /// [SetupApi] is the mockable interface for swap operations.
 #[cfg_attr(any(test, feature = "test_utils"), mockall::automock)]
@@ -43,7 +47,7 @@ pub trait SetupApi {
     /// Set up zram swap device, returning whether the command succeeded and its output.
     fn mkswap(device_path: &str) -> io::Result<std::process::Output>;
     /// Specify the zram swap device.
-    fn swapon(device_path: &std::ffi::CStr) -> io::Result<()>;
+    fn swapon(device_path: &std::ffi::CStr, priority: Option<u64>) -> io::Result<()>;
     /// Read swaps areas in use.
     fn read_swap_areas() -> io::Result<String>;
     /// Set up a new loop device for a backing file with size.
@@ -61,9 +65,12 @@ impl SetupApi for SetupApiImpl {
         std::process::Command::new(MKSWAP_BIN_PATH).arg(device_path).output()
     }
 
-    fn swapon(device_path: &std::ffi::CStr) -> io::Result<()> {
+    fn swapon(device_path: &std::ffi::CStr, priority: Option<u64>) -> io::Result<()> {
+        let flags = priority.map_or(0, |p| {
+            SWAP_FLAG_PREFER | (((p as i32) & SWAP_FLAG_PRIO_MASK) << SWAP_FLAG_PRIO_SHIFT)
+        });
         // SAFETY: device_path is a nul-terminated string.
-        let res = unsafe { libc::swapon(device_path.as_ptr(), 0) };
+        let res = unsafe { libc::swapon(device_path.as_ptr(), flags) };
         if res == 0 {
             Ok(())
         } else {
@@ -129,18 +136,20 @@ pub enum ZramActivationError {
 
 /// Set up a zram device with provided parameters.
 pub fn activate_zram<Z: SysfsZramApi, S: SetupApi>(
+    zram: &Z,
     zram_size: u64,
+    priority: Option<u64>,
 ) -> Result<(), ZramActivationError> {
-    Z::write_disksize(&zram_size.to_string()).map_err(ZramActivationError::UpdateZramDiskSize)?;
-
-    let output = S::mkswap(ZRAM_DEVICE_PATH).map_err(ZramActivationError::ExecuteMkSwap)?;
+    zram.write_disksize(&zram_size.to_string()).map_err(ZramActivationError::UpdateZramDiskSize)?;
+    let path = format!("/dev/block/zram{}", zram.idx());
+    let output = S::mkswap(&path).map_err(ZramActivationError::ExecuteMkSwap)?;
     if !output.status.success() {
         return Err(ZramActivationError::MkSwap(output));
     }
 
-    let zram_device_path_cstring = std::ffi::CString::new(ZRAM_DEVICE_PATH)
-        .expect("device path should have no nul characters");
-    S::swapon(&zram_device_path_cstring).map_err(ZramActivationError::SwapOn)?;
+    let zram_device_path_cstring =
+        std::ffi::CString::new(path).expect("device path should have no nul characters");
+    S::swapon(&zram_device_path_cstring, priority).map_err(ZramActivationError::SwapOn)?;
 
     Ok(())
 }
@@ -178,13 +187,15 @@ pub fn create_zram_writeback_device<S: SetupApi>(
 }
 
 /// Enables zram writeback limit.
-pub fn enable_zram_writeback_limit<Z: SysfsZramApi>() -> std::io::Result<()> {
-    Z::write_writeback_limit_enable("1")
+pub fn enable_zram_writeback_limit<Z: SysfsZramApi>(zram: &Z) -> std::io::Result<()> {
+    zram.write_writeback_limit_enable("1")
 }
 
 /// Gets supported compression algorithms
-pub fn get_supported_compression_algorithms<Z: SysfsZramApi>() -> std::io::Result<Vec<String>> {
-    let contents = Z::read_comp_algorithm()?;
+pub fn get_supported_compression_algorithms<Z: SysfsZramApi>(
+    zram: &Z,
+) -> std::io::Result<Vec<String>> {
+    let contents = zram.read_comp_algorithm()?;
     let supported_algorithms = contents.split_whitespace().map(|s|
         // Selected algorithm is in square brackets
         if s.starts_with("[") && s.ends_with("]") {
