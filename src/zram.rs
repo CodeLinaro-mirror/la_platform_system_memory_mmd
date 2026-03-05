@@ -15,6 +15,7 @@
 //! This module provides policies to manage zram features.
 
 pub mod idle;
+pub mod per_process_ioctls;
 pub mod recompression;
 pub mod setup;
 pub mod stats;
