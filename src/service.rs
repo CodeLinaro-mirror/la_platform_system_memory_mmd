@@ -15,12 +15,13 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::VecDeque;
 use std::ops::DerefMut;
 use std::os::fd::OwnedFd;
-use std::sync::mpsc::channel;
-use std::sync::mpsc::Receiver;
-use std::sync::mpsc::Sender;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::Condvar;
 use std::sync::Mutex;
 use std::thread;
 use std::time::Instant;
@@ -29,6 +30,7 @@ use anyhow::Context;
 use binder::Interface;
 use binder::ParcelFileDescriptor;
 use binder::Result as BinderResult;
+use either::Either;
 use log::error;
 use log::info;
 use log::warn;
@@ -41,6 +43,7 @@ use mmd::zram::per_process_ioctls::PerProcessIoctls;
 use mmd::zram::recompression::Error as ZramRecompressionError;
 use mmd::zram::recompression::ZramRecompression;
 use mmd::zram::writeback::Error as ZramWritebackError;
+use mmd::zram::writeback::PerProcessWbState;
 use mmd::zram::writeback::ZramWriteback;
 use mmd::zram::SysfsZramApi;
 use mmd_aidl_interface::aidl::android::os::IMmd::IMmd;
@@ -49,6 +52,7 @@ use mmd_aidl_interface::aidl::android::os::IMmdProcessWritebackCallback::Writeba
 use mmd_android::atom::create_default_maintenance_atom;
 use mmd_android::atom::update_recompress_metrics;
 use mmd_android::atom::update_writeback_metrics;
+use mmd_android::pidfd;
 use mmd_android::properties::BoolProp;
 use mmd_android::properties::PerDeviceBoolProp;
 use mmd_android::properties::PerDeviceU64Prop;
@@ -61,24 +65,107 @@ use crate::ZramIdleMarker;
 use crate::DEFAULT_ZRAM_RECOMPRESSION_ENABLED;
 use crate::DEFAULT_ZRAM_WRITEBACK_ENABLED;
 
-enum WorkItem {
+enum LowPrioWorkItem {
     ZramMaintenance,
-    Writeback { pidfd: OwnedFd, cb: binder::Strong<dyn IMmdProcessWritebackCallback> },
-    Prefetch { pidfd: OwnedFd },
+    Writeback {
+        pidfd: OwnedFd,
+        writeback_continuation: PerProcessWbState,
+        prev_bytes_written: u64,
+        cb: binder::Strong<dyn IMmdProcessWritebackCallback>,
+    },
+}
+
+struct WorkQueueItems {
+    prefetch_work: VecDeque<OwnedFd>,
+    other_work: VecDeque<LowPrioWorkItem>,
+}
+
+struct WorkQueue {
+    work: Mutex<WorkQueueItems>,
+    cvar: Condvar,
+    high_prio_signal: AtomicBool,
+}
+
+fn complete_process_writeback_match(prefetch_pid: &OwnedFd, work: &LowPrioWorkItem) -> bool {
+    let LowPrioWorkItem::Writeback { pidfd, prev_bytes_written, cb, .. } = work else {
+        return false;
+    };
+    // False positives due to pid recycling on GKI pre-6.12 kernels are in
+    // practice impossible due to the delay between a process being spawned
+    // and becoming eligible for prefetch/writeback. Even if it were to happen,
+    // it's not a correctness problem, just a minor perf issue.
+    match pidfd::pidfds_likely_equals(prefetch_pid, pidfd) {
+        Ok(true) => {
+            invoke_process_writeback_callback(cb, WritebackStatus::SUCCESS, *prev_bytes_written);
+            true
+        }
+        Ok(false) => false,
+        Err(err) => {
+            error!("Failed to compare pidfds: {:?}", err);
+            false
+        }
+    }
+}
+
+impl WorkQueue {
+    fn send_prefetch_work(&self, pidfd: OwnedFd) {
+        let mut queue = self.work.lock().expect("mmd aborts on panic");
+        queue.other_work.retain(|other_work| {
+            // Prefetch on a process cancels any pending writeback
+            // requests. Retain anything that doesn't match.
+            !complete_process_writeback_match(&pidfd, other_work)
+        });
+        queue.prefetch_work.push_back(pidfd);
+        self.high_prio_signal.store(true, Ordering::Relaxed);
+        self.cvar.notify_one();
+    }
+
+    fn send_low_prio_work(&self, item: LowPrioWorkItem) {
+        let mut queue = self.work.lock().expect("mmd aborts on panic");
+        queue.other_work.push_back(item);
+        self.cvar.notify_one();
+    }
+
+    fn reoffer_low_prio_work(&self, item: LowPrioWorkItem) {
+        let mut queue = self.work.lock().expect("mmd aborts on panic");
+        for prefetch_pid in queue.prefetch_work.iter() {
+            // If we're re-offering a per-process writeback request but there
+            // is prefetch for that process pending, then the re-offered
+            // request is cancelled. Complete it and don't re-add it.
+            if complete_process_writeback_match(prefetch_pid, &item) {
+                return;
+            }
+        }
+        queue.other_work.push_front(item);
+    }
+
+    fn pop_work(&self) -> Either<OwnedFd, LowPrioWorkItem> {
+        let mut queue = self.work.lock().expect("mmd aborts on panic");
+        loop {
+            if let Some(pidfd) = queue.prefetch_work.pop_front() {
+                self.high_prio_signal.store(!queue.prefetch_work.is_empty(), Ordering::Relaxed);
+                return Either::Left(pidfd);
+            }
+            if let Some(work) = queue.other_work.pop_front() {
+                return Either::Right(work);
+            }
+            queue = self.cvar.wait(queue).expect("mmd aborts on panic");
+        }
+    }
 }
 
 pub struct MmdService<Z: SysfsZramApi, T: TimeApi> {
     ctx: Arc<Mutex<ZramContext<Z, T>>>,
-    work_queue: Option<Sender<WorkItem>>,
+    work_queue: Option<Arc<WorkQueue>>,
     supports_process_memory_ops: bool,
 }
 
 fn invoke_process_writeback_callback(
     cb: &binder::Strong<dyn IMmdProcessWritebackCallback>,
     status: WritebackStatus,
-    bytes_written: i64,
+    bytes_written: u64,
 ) {
-    if let Err(err) = cb.onProcessMemoryWritebackComplete(status, bytes_written) {
+    if let Err(err) = cb.onProcessMemoryWritebackComplete(status, bytes_written as i64) {
         warn!("Process memory writeback complete callback failed {:?}", err);
     }
 }
@@ -91,10 +178,17 @@ enum PerProcessOpPreambleError {
 
 impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> MmdService<Z, T> {
     pub fn new(ctx: Arc<Mutex<ZramContext<Z, T>>>) -> Self {
-        let (sender, supports_process_memory_ops) = if am_flags::enable_zram_writeback() {
+        let (work_queue, supports_process_memory_ops) = if am_flags::enable_zram_writeback() {
             let ctx_ref = ctx.clone();
             let ctx = ctx.lock().expect("mmd aborts on panics");
-            let (sender, receiver) = channel();
+            let work_queue = Arc::new(WorkQueue {
+                work: Mutex::new(WorkQueueItems {
+                    prefetch_work: VecDeque::new(),
+                    other_work: VecDeque::new(),
+                }),
+                cvar: Condvar::new(),
+                high_prio_signal: AtomicBool::new(false),
+            });
             let per_process_ioctls: Option<Vec<_>> = ctx
                 .zram_devices
                 .iter()
@@ -110,20 +204,21 @@ impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> MmdService<Z, T> {
 
             // Spawn and detach a worker thread. The service will live for the
             // duration of the process, so joining isn't necessary.
-            let _ = thread::spawn(|| do_work(ctx_ref, receiver, per_process_ioctls));
+            let work_queue_clone = work_queue.clone();
+            let _ = thread::spawn(|| do_work(ctx_ref, work_queue_clone, per_process_ioctls));
 
-            (Some(sender), supports_process_memory_ops)
+            (Some(work_queue), supports_process_memory_ops)
         } else {
             (None, false)
         };
 
-        Self { ctx, work_queue: sender, supports_process_memory_ops }
+        Self { ctx, work_queue, supports_process_memory_ops }
     }
 
     fn per_process_op_preamble(
         &self,
         pidfd: &ParcelFileDescriptor,
-    ) -> Result<(OwnedFd, &Sender<WorkItem>), PerProcessOpPreambleError> {
+    ) -> Result<(OwnedFd, &Arc<WorkQueue>), PerProcessOpPreambleError> {
         if !self.supports_process_memory_ops
             || !BoolProp::ZramWritebackEnabled.get(DEFAULT_ZRAM_WRITEBACK_ENABLED)
         {
@@ -151,9 +246,7 @@ impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> Interface for MmdService<Z
 impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> IMmd for MmdService<Z, T> {
     fn doZramMaintenanceAsync(&self) -> BinderResult<()> {
         if let Some(work_queue) = &self.work_queue {
-            if let Err(err) = work_queue.send(WorkItem::ZramMaintenance) {
-                error!("Failed to send work item {:?}", err);
-            }
+            work_queue.send_low_prio_work(LowPrioWorkItem::ZramMaintenance);
         } else {
             do_zram_maintenance_and_stats::<Z, T>(&self.ctx);
         }
@@ -176,10 +269,12 @@ impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> IMmd for MmdService<Z, T> 
     ) -> BinderResult<()> {
         match self.per_process_op_preamble(pidfd) {
             Ok((pidfd, work_queue)) => {
-                if let Err(err) = work_queue.send(WorkItem::Writeback { pidfd, cb: cb.clone() }) {
-                    error!("Failed to send work item {:?}", err);
-                    invoke_process_writeback_callback(cb, WritebackStatus::FAILURE_OTHER, 0);
-                }
+                work_queue.send_low_prio_work(LowPrioWorkItem::Writeback {
+                    pidfd,
+                    writeback_continuation: PerProcessWbState::default(),
+                    prev_bytes_written: 0,
+                    cb: cb.clone(),
+                });
             }
             Err(err) => {
                 let err = match err {
@@ -195,9 +290,7 @@ impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> IMmd for MmdService<Z, T> 
     fn asyncPrefetchProcessZramMemory(&self, pidfd: &ParcelFileDescriptor) -> BinderResult<()> {
         match self.per_process_op_preamble(pidfd) {
             Ok((pidfd, work_queue)) => {
-                if let Err(err) = work_queue.send(WorkItem::Prefetch { pidfd }) {
-                    error!("Failed to send prefetch work item {:?}", err);
-                }
+                work_queue.send_prefetch_work(pidfd);
             }
             Err(err) => warn!("Prefetch failed: {:?}", err),
         }
@@ -207,45 +300,59 @@ impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> IMmd for MmdService<Z, T> 
 
 fn do_work<Z: SysfsZramApi, T: TimeApi>(
     ctx: Arc<Mutex<ZramContext<Z, T>>>,
-    work_queue: Receiver<WorkItem>,
+    work_queue: Arc<WorkQueue>,
     per_process_ioctls: Option<Vec<PerProcessIoctls>>,
 ) {
     loop {
-        let work_item = match work_queue.recv() {
-            Ok(work_item) => work_item,
-            Err(err) => {
-                error!("Error receiving zram work item {:?}", err);
-                return;
-            }
-        };
+        let work_item = work_queue.pop_work();
         match work_item {
-            WorkItem::ZramMaintenance => do_zram_maintenance_and_stats::<Z, T>(&ctx),
-            WorkItem::Writeback { pidfd, cb } => {
+            Either::Right(LowPrioWorkItem::ZramMaintenance) => {
+                do_zram_maintenance_and_stats::<Z, T>(&ctx)
+            }
+            Either::Right(LowPrioWorkItem::Writeback {
+                pidfd,
+                cb,
+                writeback_continuation,
+                prev_bytes_written,
+            }) => {
                 let per_process_ioctls =
                     per_process_ioctls.as_ref().expect("inconsistent check before work dispatch");
-                let (status, bytes_written) =
-                    match handle_zram_process_writeback::<Z, T>(&ctx, per_process_ioctls, &pidfd) {
-                        Ok(bytes_written) => (WritebackStatus::SUCCESS, bytes_written as i64),
-                        Err(Some(ZramWritebackError::WritebackNoSpace)) => {
-                            (WritebackStatus::FAILURE_DEVICE_FULL, 0)
+                let (status, bytes_written) = match handle_zram_process_writeback::<Z, T>(
+                    &ctx,
+                    per_process_ioctls,
+                    &pidfd,
+                    writeback_continuation,
+                    &work_queue.high_prio_signal,
+                ) {
+                    Ok((bytes_written, None)) => {
+                        (WritebackStatus::SUCCESS, prev_bytes_written + bytes_written)
+                    }
+                    Ok((bytes_written, Some(new_continuation))) => {
+                        work_queue.reoffer_low_prio_work(LowPrioWorkItem::Writeback {
+                            pidfd,
+                            cb,
+                            writeback_continuation: new_continuation,
+                            prev_bytes_written: prev_bytes_written + bytes_written,
+                        });
+                        continue;
+                    }
+                    Err(Some(ZramWritebackError::WritebackNoSpace)) => {
+                        (WritebackStatus::FAILURE_DEVICE_FULL, 0)
+                    }
+                    // For errors other than WritebackNoSpace, there's no particular actions
+                    // the client can take, so just log and propagate a generic failure.
+                    Err(err) => {
+                        if err.is_some() {
+                            info!("Process writeback failed due to {:?}", err);
                         }
-                        // For errors other than WritebackNoSpace, there's no particular actions
-                        // the client can take, so just log and propagate a generic failure.
-                        Err(err) => {
-                            if err.is_some() {
-                                info!("Process writeback failed due to {:?}", err);
-                            }
-                            (WritebackStatus::FAILURE_OTHER, 0)
-                        }
-                    };
+                        (WritebackStatus::FAILURE_OTHER, 0)
+                    }
+                };
                 invoke_process_writeback_callback(&cb, status, bytes_written)
             }
-            WorkItem::Prefetch { pidfd } => {
+            Either::Left(pidfd) => {
                 let per_process_ioctls =
                     per_process_ioctls.as_ref().expect("inconsistent check before work dispatch");
-
-                // TODO: Rework things so that prefetching a given process can
-                // interrupt writeback on that process.
                 for device_per_process_ioctls in per_process_ioctls.iter() {
                     if let Err(err) = device_per_process_ioctls.prefetch(&pidfd) {
                         info!("Process prefetch failed due to {:?}", err);
@@ -460,7 +567,9 @@ fn handle_zram_process_writeback<Z: SysfsZramApi, T: TimeApi>(
     ctx: &Arc<Mutex<ZramContext<Z, T>>>,
     per_process_ioctls: &[PerProcessIoctls],
     pidfd: &OwnedFd,
-) -> Result<u64, Option<ZramWritebackError>> {
+    cur_state: PerProcessWbState,
+    stop_signal: &AtomicBool,
+) -> Result<(u64, Option<PerProcessWbState>), Option<ZramWritebackError>> {
     let mut ctx = ctx.lock().expect("mmd aborts on panics");
     let ZramContext { zram_devices, ref mut zram_writeback, .. } = ctx.deref_mut();
 
@@ -473,7 +582,14 @@ fn handle_zram_process_writeback<Z: SysfsZramApi, T: TimeApi>(
     zram_writeback
         .as_mut()
         .expect("writeback disappeared")
-        .writeback_process_zram_memory(zram_devices, &params, T::get_boot_time(), pidfd)
+        .writeback_process_zram_memory(
+            zram_devices,
+            &params,
+            T::get_boot_time(),
+            pidfd,
+            cur_state,
+            stop_signal,
+        )
         .map_err(Some)
 }
 

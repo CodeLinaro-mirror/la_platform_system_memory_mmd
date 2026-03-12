@@ -23,6 +23,8 @@ mod history;
 mod tests;
 
 use std::os::fd::OwnedFd;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use crate::os::MeminfoApi;
@@ -43,6 +45,13 @@ use crate::zram::SysfsZramApi;
 ///
 /// [ZramWriteback] uses 4KB as the page size for all calculations.
 pub const WRITEBACK_PAGE_SIZE: u64 = 4096;
+
+// The kernel serializes all post processing operations. Since prefetch occurs
+// during app launch and is thus latency sensitive, it needs to be able to
+// interrupt other post-processing operations. To accomplish this, we limit any
+// individual writeback/recompression operation to 1MiB, so we can check abort
+// flags without too much latency.
+const PER_PROCESS_WRITEBACK_MAX_OP_SIZE: u64 = 1024 * 1024;
 
 /// Error from [ZramWriteback].
 #[derive(Debug, thiserror::Error)]
@@ -256,6 +265,14 @@ fn map_writeback_error(remaining_writeback_limit: &Option<u64>, e: std::io::Erro
         (Some(libc::ENOSPC), _) => Error::WritebackNoSpace,
         _ => Error::Writeback(e),
     }
+}
+
+#[derive(Default)]
+/// State to pass to Writeback::writeback_process_zram_memory() to allow it to
+/// resume after being interrupted.
+pub struct PerProcessWbState {
+    cur_device_idx: usize,
+    start_addr: u64,
 }
 
 impl ZramWriteback {
@@ -481,28 +498,51 @@ impl ZramWriteback {
         params: &Params,
         now: BootTime,
         pidfd: &OwnedFd,
-    ) -> Result<u64> {
+        mut cur_state: PerProcessWbState,
+        stop_signal: &AtomicBool,
+    ) -> Result<(u64, Option<PerProcessWbState>)> {
         let mut total_written_bytes = 0;
-        for (zram, per_process_ioctls) in zram_devices.into_iter() {
+        let zram_devices: Vec<_> = zram_devices.into_iter().collect();
+        let num_devices = zram_devices.len();
+        for (idx, (zram, per_process_ioctls)) in zram_devices.into_iter().enumerate() {
             let writeback_limit = self.update_writeback_limit(zram, params, None, now, None)?;
             if writeback_limit == Some(0) {
                 return Err(Error::WritebackDailyLimitExceeded);
             }
 
-            let writeback_result = per_process_ioctls.writeback(pidfd, 0, 0);
+            while idx == cur_state.cur_device_idx && !stop_signal.load(Ordering::Relaxed) {
+                let writeback_result = per_process_ioctls.writeback(
+                    pidfd,
+                    cur_state.start_addr,
+                    PER_PROCESS_WRITEBACK_MAX_OP_SIZE,
+                );
 
-            match writeback_result {
-                Ok(writeback_result) => {
-                    let written_pages_4k = writeback_result.written_bytes / WRITEBACK_PAGE_SIZE;
-                    self.history.record(written_pages_4k, now);
-                    total_written_bytes += writeback_result.written_bytes;
-                }
-                Err(err) => {
-                    let remaining_writeback_limit = load_effective_writeback_limit(zram, params);
-                    return Err(map_writeback_error(&remaining_writeback_limit, err));
+                let writeback_result = match writeback_result {
+                    Ok(writeback_result) => writeback_result,
+                    Err(err) => {
+                        if total_written_bytes != 0 {
+                            self.history.record(total_written_bytes / WRITEBACK_PAGE_SIZE, now);
+                        }
+                        let remaining_writeback_limit =
+                            load_effective_writeback_limit(zram, params);
+                        return Err(map_writeback_error(&remaining_writeback_limit, err));
+                    }
+                };
+
+                total_written_bytes += writeback_result.written_bytes;
+                if writeback_result.next_addr == 0 {
+                    cur_state.cur_device_idx += 1;
+                    cur_state.start_addr = 0;
+                } else {
+                    cur_state.start_addr = writeback_result.next_addr;
                 }
             }
         }
-        Ok(total_written_bytes)
+        self.history.record(total_written_bytes / WRITEBACK_PAGE_SIZE, now);
+        if cur_state.cur_device_idx == num_devices {
+            Ok((total_written_bytes, None))
+        } else {
+            Ok((total_written_bytes, Some(cur_state)))
+        }
     }
 }
