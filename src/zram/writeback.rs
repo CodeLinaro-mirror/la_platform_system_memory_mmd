@@ -489,13 +489,13 @@ impl ZramWriteback {
                 return Err(Error::WritebackDailyLimitExceeded);
             }
 
-            let written_bytes = per_process_ioctls.writeback(pidfd);
+            let writeback_result = per_process_ioctls.writeback(pidfd, 0, 0);
 
-            match written_bytes {
-                Ok(written_bytes) => {
-                    let written_pages_4k = written_bytes / WRITEBACK_PAGE_SIZE;
+            match writeback_result {
+                Ok(writeback_result) => {
+                    let written_pages_4k = writeback_result.written_bytes / WRITEBACK_PAGE_SIZE;
                     self.history.record(written_pages_4k, now);
-                    total_written_bytes += written_bytes;
+                    total_written_bytes += writeback_result.written_bytes;
                 }
                 Err(err) => {
                     let remaining_writeback_limit = load_effective_writeback_limit(zram, params);
