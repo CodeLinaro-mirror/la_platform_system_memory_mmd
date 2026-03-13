@@ -70,6 +70,10 @@ pub trait SysfsZramApi: Send {
     fn write_writeback_limit(&self, contents: &str) -> io::Result<()>;
     /// Read "/sys/block/zramX/writeback_limit".
     fn read_writeback_limit(&self) -> io::Result<String>;
+    /// Write contents to "/sys/block/zramX/compressed_writeback".
+    fn write_compressed_writeback(&self, contents: &str) -> io::Result<()>;
+    /// Read "/sys/block/zramX/compressed_writeback".
+    fn read_compressed_writeback(&self) -> io::Result<String>;
     /// Read "/sys/block/zramX/bd_stat".
     fn read_bd_stat(&self) -> io::Result<String>;
 
@@ -172,6 +176,14 @@ impl SysfsZramApi for SysfsZramApiImpl {
 
     fn read_writeback_limit(&self) -> io::Result<String> {
         std::fs::read_to_string(self.root_path.join("writeback_limit"))
+    }
+
+    fn read_compressed_writeback(&self) -> io::Result<String> {
+        std::fs::read_to_string(self.root_path.join("compressed_writeback"))
+    }
+
+    fn write_compressed_writeback(&self, contents: &str) -> io::Result<()> {
+        std::fs::write(self.root_path.join("compressed_writeback"), contents)
     }
 
     fn read_bd_stat(&self) -> io::Result<String> {

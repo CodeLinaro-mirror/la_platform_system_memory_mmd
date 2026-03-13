@@ -202,12 +202,22 @@ impl<Z: SysfsZramApi + 'static, T: TimeApi + 'static> MmdService<Z, T> {
                 .collect();
             let supports_process_memory_ops = per_process_ioctls.is_some();
 
+            // Performance characteristics of per-process writeback and prefetch
+            // are generally worse when compressed writeback is disabled (higher
+            // CPU usage for writeback, higher memory cost for unaccessed memory
+            // for prefetch). Current users of the API assume the lower cost of
+            // compressed writeback, so don't advertise per-process writeback
+            // when compressed writeback isn't enabled.
+            let compressed_writeback_enabled = ctx.zram_devices.iter().all(|zram| {
+                zram.read_compressed_writeback().unwrap_or("0".to_string()).trim() == "1"
+            });
+
             // Spawn and detach a worker thread. The service will live for the
             // duration of the process, so joining isn't necessary.
             let work_queue_clone = work_queue.clone();
             let _ = thread::spawn(|| do_work(ctx_ref, work_queue_clone, per_process_ioctls));
 
-            (Some(work_queue), supports_process_memory_ops)
+            (Some(work_queue), supports_process_memory_ops && compressed_writeback_enabled)
         } else {
             (None, false)
         };
