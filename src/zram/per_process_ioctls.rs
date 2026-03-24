@@ -47,8 +47,9 @@ pub struct PerProcessIoctls {
 
 impl PerProcessIoctls {
     /// Construct a new PerProcessIoctls struct if supported by the kernel.
-    pub fn try_new() -> io::Result<Option<PerProcessIoctls>> {
-        let zram = OpenOptions::new().read(true).write(true).open("/dev/block/zram0")?;
+    pub fn try_new(idx: u64) -> io::Result<Option<PerProcessIoctls>> {
+        let path = format!("/dev/block/zram{idx}");
+        let zram = OpenOptions::new().read(true).write(true).open(path)?;
         let zram_fd: OwnedFd = zram.into();
 
         // SAFETY: The ioctl doesn't close the borrowed fd and doesn't access any memory.

@@ -17,3 +17,6 @@
 pub mod atom;
 pub mod block_dev;
 pub mod properties;
+
+/// Default number of zram devices to configure.
+pub const DEFAULT_NUM_ZRAM_DEVICES: u64 = 1;
