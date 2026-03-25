@@ -16,6 +16,7 @@
 
 pub mod atom;
 pub mod block_dev;
+pub mod pidfd;
 pub mod properties;
 
 /// Default number of zram devices to configure.
