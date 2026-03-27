@@ -221,6 +221,15 @@ fn setup_zram_writeback(
         None
     };
 
+    if am_flags::enable_zram_writeback() {
+        // See comment in MmdService::new() for why we enable compressed writeback here.
+        if zram.read_compressed_writeback().is_ok() {
+            if let Err(e) = zram.write_compressed_writeback("1") {
+                error!("error enabling compressed writeback: {e:?}");
+            }
+        }
+    }
+
     let device_path_str = device_path
         .to_str()
         .context("failed to get backing device path")
