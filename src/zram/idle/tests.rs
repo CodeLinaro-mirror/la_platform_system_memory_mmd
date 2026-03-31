@@ -27,7 +27,7 @@ use crate::zram::MockSysfsZramApi;
 use crate::zram::ZRAM_API_MTX;
 
 struct MockContext<'a> {
-    set_idle: crate::zram::__mock_MockSysfsZramApi_SysfsZramApi::__set_idle::Context,
+    zram: MockSysfsZramApi,
     get_boot_time: crate::time::__mock_MockTimeApi_TimeApi::__get_boot_time::Context,
     // Lock will be released after mock contexts are dropped.
     _time_lock: LockResult<MutexGuard<'a, ()>>,
@@ -39,7 +39,7 @@ impl MockContext<'_> {
         let _zram_lock = ZRAM_API_MTX.lock();
         let _time_lock = TIME_API_MTX.lock();
         Self {
-            set_idle: MockSysfsZramApi::set_idle_context(),
+            zram: MockSysfsZramApi::new(),
             get_boot_time: MockTimeApi::get_boot_time_context(),
             _time_lock,
             _zram_lock,
@@ -49,79 +49,82 @@ impl MockContext<'_> {
 
 #[test]
 fn test_tracked_idle_marker_ensure_idle_pages_marked() {
-    let mock = MockContext::new();
+    let mut mock = MockContext::new();
     let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
 
-    mock.set_idle.expect().with(eq("3600")).returning(|_| Ok(()));
+    mock.zram.expect_set_idle().with(eq("3600")).returning(|_| Ok(()));
 
-    assert!(idle_marker.ensure_idle_pages_marked(Duration::from_secs(3600)).unwrap());
+    assert!(idle_marker.ensure_idle_pages_marked(&mock.zram, Duration::from_secs(3600)).unwrap());
 }
 
 #[test]
 fn test_tracked_idle_marker_ensure_idle_pages_marked_in_seconds() {
-    let mock = MockContext::new();
+    let mut mock = MockContext::new();
     let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
 
-    mock.set_idle.expect().with(eq("3600")).returning(|_| Ok(()));
+    mock.zram.expect_set_idle().with(eq("3600")).returning(|_| Ok(()));
 
-    assert!(idle_marker.ensure_idle_pages_marked(Duration::from_millis(3600567)).unwrap());
+    assert!(idle_marker
+        .ensure_idle_pages_marked(&mock.zram, Duration::from_millis(3600567))
+        .unwrap());
 }
 
 #[test]
 fn test_untracked_idle_marker_refresh() {
-    let mock = MockContext::new();
+    let mut mock = MockContext::new();
     let mut idle_marker = UntrackedIdleMarker::<MockTimeApi>::new();
 
-    mock.set_idle.expect().with(eq("all")).times(1).returning(|_| Ok(()));
+    mock.zram.expect_set_idle().with(eq("all")).times(1).returning(|_| Ok(()));
     mock.get_boot_time
         .expect()
         .times(1)
         .return_const(BootTime::from_duration(Duration::from_secs(100)));
 
-    idle_marker.refresh::<MockSysfsZramApi>().unwrap();
+    idle_marker.refresh(&mock.zram).unwrap();
 }
 
 #[test]
 fn test_untracked_idle_marker_ensure_idle_pages_marked() {
-    let mock = MockContext::new();
+    let mut mock = MockContext::new();
     let mut idle_marker = UntrackedIdleMarker::<MockTimeApi>::new();
     const INITIAL_TIME: BootTime = BootTime::from_duration(Duration::from_secs(100));
 
-    mock.set_idle.expect().with(eq("all")).times(1).returning(|_| Ok(()));
+    mock.zram.expect_set_idle().with(eq("all")).times(1).returning(|_| Ok(()));
     mock.get_boot_time.expect().times(1).return_const(INITIAL_TIME);
-    idle_marker.refresh::<MockSysfsZramApi>().unwrap();
+    idle_marker.refresh(&mock.zram).unwrap();
 
     mock.get_boot_time
         .expect()
         .times(1)
         .return_const(INITIAL_TIME.checked_add(Duration::from_secs(3599)).unwrap());
-    assert!(!idle_marker.ensure_idle_pages_marked(Duration::from_secs(3600)).unwrap());
+    assert!(!idle_marker.ensure_idle_pages_marked(&mock.zram, Duration::from_secs(3600)).unwrap());
 
     mock.get_boot_time
         .expect()
         .times(1)
         .return_const(INITIAL_TIME.checked_add(Duration::from_secs(3600)).unwrap());
-    assert!(idle_marker.ensure_idle_pages_marked(Duration::from_secs(3600)).unwrap());
+    assert!(idle_marker.ensure_idle_pages_marked(&mock.zram, Duration::from_secs(3600)).unwrap());
 
-    mock.set_idle.expect().with(eq("all")).times(1).returning(|_| Ok(()));
+    mock.zram.expect_set_idle().with(eq("all")).times(1).returning(|_| Ok(()));
     mock.get_boot_time
         .expect()
         .times(1)
         .return_const(INITIAL_TIME.checked_add(Duration::from_secs(3600)).unwrap());
-    idle_marker.refresh::<MockSysfsZramApi>().unwrap();
+    idle_marker.refresh(&mock.zram).unwrap();
 
     mock.get_boot_time
         .expect()
         .times(1)
         .return_const(INITIAL_TIME.checked_add(Duration::from_secs(3600)).unwrap());
-    assert!(!idle_marker.ensure_idle_pages_marked(Duration::from_secs(3600)).unwrap());
+    assert!(!idle_marker.ensure_idle_pages_marked(&mock.zram, Duration::from_secs(3600)).unwrap());
 }
 
 #[test]
 fn test_untracked_idle_marker_ensure_idle_pages_marked_without_refresh() {
     let idle_marker = UntrackedIdleMarker::<MockTimeApi>::new();
+    let mock = MockSysfsZramApi::new();
 
-    assert!(idle_marker.ensure_idle_pages_marked(Duration::from_secs(3600)).is_err());
+    assert!(idle_marker.ensure_idle_pages_marked(&mock, Duration::from_secs(3600)).is_err());
 }
 
 #[test]

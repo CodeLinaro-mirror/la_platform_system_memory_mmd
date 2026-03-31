@@ -22,30 +22,15 @@ pub mod stats;
 pub mod writeback;
 
 use std::io;
+use std::path::Path;
+use std::path::PathBuf;
 
-// Files for zram general information
-const ZRAM_DISKSIZE_PATH: &str = "/sys/block/zram0/disksize";
-const ZRAM_MM_STAT_PATH: &str = "/sys/block/zram0/mm_stat";
-const ZRAM_COMP_ALGORITHM_PATH: &str = "/sys/block/zram0/comp_algorithm";
-
-// Files for memory tracking
-const ZRAM_IDLE_PATH: &str = "/sys/block/zram0/idle";
-
-// Files for writeback
-const ZRAM_BACKING_DEV_PATH: &str = "/sys/block/zram0/backing_dev";
-const ZRAM_WRITEBACK_PATH: &str = "/sys/block/zram0/writeback";
-const ZRAM_WRITEBACK_LIMIT_ENABLE_PATH: &str = "/sys/block/zram0/writeback_limit_enable";
-const ZRAM_WRITEBACK_LIMIT_PATH: &str = "/sys/block/zram0/writeback_limit";
-const ZRAM_BD_STAT_PATH: &str = "/sys/block/zram0/bd_stat";
-
-// Files for recompression
-const ZRAM_RECOMP_ALGORITHM_PATH: &str = "/sys/block/zram0/recomp_algorithm";
-const ZRAM_RECOMPRESS_PATH: &str = "/sys/block/zram0/recompress";
-
-const ZRAM_IO_STAT_PATH: &str = "/sys/block/zram0/io_stat";
+use nix::sys::stat::FchmodatFlags;
+use nix::sys::stat::Mode;
+use nix::unistd::User;
 
 /// [SysfsZramApi] is a mockable interface for access to files under
-/// "/sys/block/zram0" which is system global.
+/// "/sys/block/zramX".
 ///
 /// The naming convention: functions for files which is readable and writable
 ///
@@ -55,117 +40,166 @@ const ZRAM_IO_STAT_PATH: &str = "/sys/block/zram0/io_stat";
 /// We don't have naming conventions for files which is writable only.
 #[cfg_attr(any(test, feature = "test_utils"), mockall::automock)]
 pub trait SysfsZramApi: Send {
-    /// Read "/sys/block/zram0/disksize".
-    fn read_disksize() -> io::Result<String>;
-    /// Write "/sys/block/zram0/disksize".
-    fn write_disksize(contents: &str) -> io::Result<()>;
-    /// Read "/sys/block/zram0/mm_stat".
-    fn read_mm_stat() -> io::Result<String>;
+    /// Gets the index value X of zramX.
+    fn idx(&self) -> u64;
 
-    /// Read "/sys/block/zram0/comp_algorithm"
-    fn read_comp_algorithm() -> io::Result<String>;
+    /// Read "/sys/block/zramX/disksize".
+    fn read_disksize(&self) -> io::Result<String>;
+    /// Write "/sys/block/zramX/disksize".
+    fn write_disksize(&self, contents: &str) -> io::Result<()>;
+    /// Read "/sys/block/zramX/mm_stat".
+    fn read_mm_stat(&self) -> io::Result<String>;
+
+    /// Read "/sys/block/zramX/comp_algorithm"
+    fn read_comp_algorithm(&self) -> io::Result<String>;
     /// Set compression algorithm.
-    fn write_comp_algorithm(contents: &str) -> io::Result<()>;
+    fn write_comp_algorithm(&self, contents: &str) -> io::Result<()>;
 
-    /// Write contents to "/sys/block/zram0/idle".
-    fn set_idle(contents: &str) -> io::Result<()>;
+    /// Write contents to "/sys/block/zramX/idle".
+    fn set_idle(&self, contents: &str) -> io::Result<()>;
 
-    /// Read "/sys/block/zram0/backing_dev".
-    fn read_backing_dev() -> io::Result<String>;
-    /// Write "/sys/block/zram0/backing_dev".
-    fn write_backing_dev(contents: &str) -> io::Result<()>;
-    /// Write contents to "/sys/block/zram0/writeback".
-    fn writeback(contents: &str) -> io::Result<()>;
-    /// Write contents to "/sys/block/zram0/writeback_limit_enable".
-    fn write_writeback_limit_enable(contents: &str) -> io::Result<()>;
-    /// Write contents to "/sys/block/zram0/writeback_limit".
-    fn write_writeback_limit(contents: &str) -> io::Result<()>;
-    /// Read "/sys/block/zram0/writeback_limit".
-    fn read_writeback_limit() -> io::Result<String>;
-    /// Read "/sys/block/zram0/bd_stat".
-    fn read_bd_stat() -> io::Result<String>;
+    /// Read "/sys/block/zramX/backing_dev".
+    fn read_backing_dev(&self) -> io::Result<String>;
+    /// Write "/sys/block/zramX/backing_dev".
+    fn write_backing_dev(&self, contents: &str) -> io::Result<()>;
+    /// Write contents to "/sys/block/zramX/writeback".
+    fn writeback(&self, contents: &str) -> io::Result<()>;
+    /// Write contents to "/sys/block/zramX/writeback_limit_enable".
+    fn write_writeback_limit_enable(&self, contents: &str) -> io::Result<()>;
+    /// Write contents to "/sys/block/zramX/writeback_limit".
+    fn write_writeback_limit(&self, contents: &str) -> io::Result<()>;
+    /// Read "/sys/block/zramX/writeback_limit".
+    fn read_writeback_limit(&self) -> io::Result<String>;
+    /// Read "/sys/block/zramX/bd_stat".
+    fn read_bd_stat(&self) -> io::Result<String>;
 
-    /// Read "/sys/block/zram0/recomp_algorithm".
-    fn read_recomp_algorithm() -> io::Result<String>;
-    /// Write "/sys/block/zram0/recomp_algorithm".
-    fn write_recomp_algorithm(contents: &str) -> io::Result<()>;
-    /// Write contents to "/sys/block/zram0/recompress".
-    fn recompress(contents: &str) -> io::Result<()>;
+    /// Read "/sys/block/zramX/recomp_algorithm".
+    fn read_recomp_algorithm(&self) -> io::Result<String>;
+    /// Write "/sys/block/zramX/recomp_algorithm".
+    fn write_recomp_algorithm(&self, contents: &str) -> io::Result<()>;
+    /// Write contents to "/sys/block/zramX/recompress".
+    fn recompress(&self, contents: &str) -> io::Result<()>;
 
-    /// Read "/sys/block/zram0/io_stat".
-    fn read_io_stat() -> io::Result<String>;
+    /// Read "/sys/block/zramX/io_stat".
+    fn read_io_stat(&self) -> io::Result<String>;
 }
 
 /// The implementation of [SysfsZramApi].
-pub struct SysfsZramApiImpl;
+pub struct SysfsZramApiImpl {
+    idx: u64,
+    root_path: PathBuf,
+}
+
+impl SysfsZramApiImpl {
+    /// Creates a new SysfsZramApiImpl for /sys/block/zram{idx}.
+    pub fn new(idx: u64) -> SysfsZramApiImpl {
+        Self { idx, root_path: PathBuf::from(format!("/sys/block/zram{}", idx)) }
+    }
+
+    /// Sets up permissions on zram related files.
+    pub fn setup_permissions(&self) -> io::Result<()> {
+        let mmd = User::from_name("mmd")?.ok_or(io::Error::other("no mmd"))?;
+        let system = User::from_name("system")?.ok_or(io::Error::other("no system"))?;
+        let permission_updates = [
+            (self.root_path.join("recompress"), &mmd, Mode::from_bits_truncate(0o220)),
+            (self.root_path.join("writeback_limit"), &mmd, Mode::from_bits_truncate(0o664)),
+            (self.root_path.join("idle"), &system, Mode::from_bits_truncate(0o220)),
+            (self.root_path.join("writeback"), &system, Mode::from_bits_truncate(0o220)),
+            // To do per-process writeback, mmd needs read/write permissions to the
+            // zram device to issue the ioctl. Seccomp is used to restrict mmd to only
+            // ioctls and prevent reading/writing arbitrary swap data.
+            (
+                PathBuf::from(format!("/dev/block/zram{}", self.idx)),
+                &mmd,
+                Mode::from_bits_truncate(0o660),
+            ),
+        ];
+
+        for (path, uuid, mode) in permission_updates.iter() {
+            let path = Path::new(path);
+            if !path.exists() {
+                continue;
+            }
+
+            nix::unistd::chown(path, None, Some(uuid.gid))?;
+            nix::sys::stat::fchmodat(None, path, *mode, FchmodatFlags::FollowSymlink)?;
+        }
+
+        Ok(())
+    }
+}
 
 impl SysfsZramApi for SysfsZramApiImpl {
-    fn read_disksize() -> io::Result<String> {
-        std::fs::read_to_string(ZRAM_DISKSIZE_PATH)
+    fn idx(&self) -> u64 {
+        self.idx
     }
 
-    fn write_disksize(contents: &str) -> io::Result<()> {
-        std::fs::write(ZRAM_DISKSIZE_PATH, contents)
+    fn read_disksize(&self) -> io::Result<String> {
+        std::fs::read_to_string(self.root_path.join("disksize"))
     }
 
-    fn read_mm_stat() -> io::Result<String> {
-        std::fs::read_to_string(ZRAM_MM_STAT_PATH)
+    fn write_disksize(&self, contents: &str) -> io::Result<()> {
+        std::fs::write(self.root_path.join("disksize"), contents)
     }
 
-    fn set_idle(contents: &str) -> io::Result<()> {
-        std::fs::write(ZRAM_IDLE_PATH, contents)
+    fn read_mm_stat(&self) -> io::Result<String> {
+        std::fs::read_to_string(self.root_path.join("mm_stat"))
     }
 
-    fn read_backing_dev() -> io::Result<String> {
-        std::fs::read_to_string(ZRAM_BACKING_DEV_PATH)
+    fn set_idle(&self, contents: &str) -> io::Result<()> {
+        std::fs::write(self.root_path.join("idle"), contents)
     }
 
-    fn write_backing_dev(contents: &str) -> io::Result<()> {
-        std::fs::write(ZRAM_BACKING_DEV_PATH, contents)
+    fn read_backing_dev(&self) -> io::Result<String> {
+        std::fs::read_to_string(self.root_path.join("backing_dev"))
     }
 
-    fn writeback(contents: &str) -> io::Result<()> {
-        std::fs::write(ZRAM_WRITEBACK_PATH, contents)
+    fn write_backing_dev(&self, contents: &str) -> io::Result<()> {
+        std::fs::write(self.root_path.join("backing_dev"), contents)
     }
 
-    fn write_writeback_limit(contents: &str) -> io::Result<()> {
-        std::fs::write(ZRAM_WRITEBACK_LIMIT_PATH, contents)
+    fn writeback(&self, contents: &str) -> io::Result<()> {
+        std::fs::write(self.root_path.join("writeback"), contents)
     }
 
-    fn write_writeback_limit_enable(contents: &str) -> io::Result<()> {
-        std::fs::write(ZRAM_WRITEBACK_LIMIT_ENABLE_PATH, contents)
+    fn write_writeback_limit(&self, contents: &str) -> io::Result<()> {
+        std::fs::write(self.root_path.join("writeback_limit"), contents)
     }
 
-    fn read_writeback_limit() -> io::Result<String> {
-        std::fs::read_to_string(ZRAM_WRITEBACK_LIMIT_PATH)
+    fn write_writeback_limit_enable(&self, contents: &str) -> io::Result<()> {
+        std::fs::write(self.root_path.join("writeback_limit_enable"), contents)
     }
 
-    fn read_bd_stat() -> io::Result<String> {
-        std::fs::read_to_string(ZRAM_BD_STAT_PATH)
+    fn read_writeback_limit(&self) -> io::Result<String> {
+        std::fs::read_to_string(self.root_path.join("writeback_limit"))
     }
 
-    fn read_recomp_algorithm() -> io::Result<String> {
-        std::fs::read_to_string(ZRAM_RECOMP_ALGORITHM_PATH)
+    fn read_bd_stat(&self) -> io::Result<String> {
+        std::fs::read_to_string(self.root_path.join("bd_stat"))
     }
 
-    fn write_recomp_algorithm(contents: &str) -> io::Result<()> {
-        std::fs::write(ZRAM_RECOMP_ALGORITHM_PATH, contents)
+    fn read_recomp_algorithm(&self) -> io::Result<String> {
+        std::fs::read_to_string(self.root_path.join("recomp_algorithm"))
     }
 
-    fn recompress(contents: &str) -> io::Result<()> {
-        std::fs::write(ZRAM_RECOMPRESS_PATH, contents)
+    fn write_recomp_algorithm(&self, contents: &str) -> io::Result<()> {
+        std::fs::write(self.root_path.join("recomp_algorithm"), contents)
     }
 
-    fn read_comp_algorithm() -> io::Result<String> {
-        std::fs::read_to_string(ZRAM_COMP_ALGORITHM_PATH)
+    fn recompress(&self, contents: &str) -> io::Result<()> {
+        std::fs::write(self.root_path.join("recompress"), contents)
     }
 
-    fn write_comp_algorithm(contents: &str) -> io::Result<()> {
-        std::fs::write(ZRAM_COMP_ALGORITHM_PATH, contents)
+    fn read_comp_algorithm(&self) -> io::Result<String> {
+        std::fs::read_to_string(self.root_path.join("comp_algorithm"))
     }
 
-    fn read_io_stat() -> io::Result<String> {
-        std::fs::read_to_string(ZRAM_IO_STAT_PATH)
+    fn write_comp_algorithm(&self, contents: &str) -> io::Result<()> {
+        std::fs::write(self.root_path.join("comp_algorithm"), contents)
+    }
+
+    fn read_io_stat(&self) -> io::Result<String> {
+        std::fs::read_to_string(self.root_path.join("io_stat"))
     }
 }
 

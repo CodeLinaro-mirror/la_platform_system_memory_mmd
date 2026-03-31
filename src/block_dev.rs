@@ -65,7 +65,11 @@ fn configure_block_device_queue_depth_with_sysfs(
         fs::read_to_string(format!("{sysfs_path}/class/block/{file_backing_device}/mq/0/nr_tags"))?;
     let backing_device_queue_depth = backing_device_queue_depth.trim().parse::<u64>()?;
 
-    configure_block_device_queue_depth_from_value(device_name, backing_device_queue_depth)
+    configure_block_device_queue_depth_from_value_with_sysfs(
+        device_name,
+        backing_device_queue_depth,
+        sysfs_path,
+    )
 }
 
 /// Configures the given device's queue depth.
@@ -73,7 +77,20 @@ pub fn configure_block_device_queue_depth_from_value(
     device_name: &str,
     backing_device_queue_depth: u64,
 ) -> Result<()> {
-    let nr_tags = fs::read_to_string(format!("/sys/class/block/{device_name}/mq/0/nr_tags"))?;
+    configure_block_device_queue_depth_from_value_with_sysfs(
+        device_name,
+        backing_device_queue_depth,
+        "/sys",
+    )
+}
+
+fn configure_block_device_queue_depth_from_value_with_sysfs(
+    device_name: &str,
+    backing_device_queue_depth: u64,
+    sysfs_path: &str,
+) -> Result<()> {
+    let nr_tags =
+        fs::read_to_string(format!("{sysfs_path}/class/block/{device_name}/mq/0/nr_tags"))?;
     let nr_tags = nr_tags.trim().parse::<u64>()?;
     // Loop devices by default don't use an I/O scheduler, so we can't set a
     // queue depth greater than the size of their driver queue. The size of that
@@ -82,7 +99,7 @@ pub fn configure_block_device_queue_depth_from_value(
         return Ok(());
     }
     Ok(fs::write(
-        format!("/sys/class/block/{device_name}/queue/nr_requests"),
+        format!("{sysfs_path}/class/block/{device_name}/queue/nr_requests"),
         backing_device_queue_depth.to_string(),
     )?)
 }
@@ -145,6 +162,7 @@ mod tests {
         let fake_fs = FakeFs::build(&[
             FakeFs::File("/sys/devices/platform/block/vda/mq/0/nr_tags", "31"),
             FakeFs::File("/sys/devices/virtual/block/loop97/queue/nr_requests", "128"),
+            FakeFs::File("/sys/devices/virtual/block/loop97/mq/0/nr_tags", "128"),
             FakeFs::Symlink("/sys/class/block/vda", "/sys/devices/platform/block/vda"),
             FakeFs::Symlink("/sys/class/block/loop97", "/sys/devices/virtual/block/loop97"),
             FakeFs::BackingDevice(file.path(), "/sys/devices/platform/block/vda/"),
