@@ -59,7 +59,7 @@ macro_rules! define_flag_enum {
             Output = $out_type:ty;
             DefaultType = $default_type:ty;
             Raw = $raw_type:ty;
-            Map = $mapper:expr;
+            Map = $mapper:expr_2021;
             PropClass = $style:ident;
             variants {
                 $(
@@ -91,7 +91,7 @@ macro_rules! define_flag_enum {
             define_flag_enum!(@impl_get $style, $out_type, $default_type, $raw_type, $mapper);
         }
     };
-    (@impl_get SingleValue, $out_type:ty, $default_type: ty, $raw_type:ty, $mapper:expr) => {
+    (@impl_get SingleValue, $out_type:ty, $default_type: ty, $raw_type:ty, $mapper:expr_2021) => {
         /// Gets the value of the property using the implied `read` function.
         pub fn get(&self, default: $default_type) -> $out_type {
             if let Some(v) = read::<$raw_type>(self.flag_name(), None) {
@@ -102,7 +102,7 @@ macro_rules! define_flag_enum {
             }
         }
     };
-    (@impl_get PerDevice, $out_type:ty, $default_type: ty, $raw_type:ty, $mapper:expr) => {
+    (@impl_get PerDevice, $out_type:ty, $default_type: ty, $raw_type:ty, $mapper:expr_2021) => {
         /// Gets the value of the property using the implied `read` function.
         pub fn get(&self, idx: u64, default: $default_type) -> $out_type {
             if let Some(v) = read::<$raw_type>(self.flag_name(), Some(idx)) {
@@ -286,13 +286,14 @@ fn read<T: FromStr>(flag_name: &str, idx: Option<u64>) -> Option<T> {
     // fallback if server flag is not set or broken.
     let property_name = generate_property_name(flag_name);
     match system_properties::read(&property_name) {
-        Ok(Some(v)) => {
-            if let Some(v) = parse_property_string(flag_name, &v, idx) {
+        Ok(Some(v)) => match parse_property_string(flag_name, &v, idx) {
+            Some(v) => {
                 return Some(v);
-            } else {
+            }
+            _ => {
                 error!("failed to parse system property: {property_name}={v}");
             }
-        }
+        },
         Ok(None) => {}
         Err(e) => {
             error!("failed to read system property: {property_name} {e:?}");

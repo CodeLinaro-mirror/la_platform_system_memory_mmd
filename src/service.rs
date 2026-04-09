@@ -581,7 +581,7 @@ fn handle_zram_process_writeback<Z: SysfsZramApi, T: TimeApi>(
     stop_signal: &AtomicBool,
 ) -> Result<(u64, Option<PerProcessWbState>), Option<ZramWritebackError>> {
     let mut ctx = ctx.lock().expect("mmd aborts on panics");
-    let ZramContext { zram_devices, ref mut zram_writeback, .. } = ctx.deref_mut();
+    let ZramContext { zram_devices, zram_writeback, .. } = ctx.deref_mut();
 
     let Some(params) = load_zram_writeback_params(zram_devices.len() as u64) else {
         info!("writeback disabled mid-operation");

@@ -258,14 +258,15 @@ fn main() {
 /// kernel config enabled to work. If it's not supported by the kernel, -EINVAL will be
 /// returned from writing a number to the idle file after the zram device is initialized.
 fn is_idle_aging_supported(zram: &SysfsZramApiImpl) -> std::io::Result<bool> {
-    if let Err(e) = zram.set_idle(&u32::MAX.to_string()) {
-        if e.kind() == std::io::ErrorKind::InvalidInput {
-            Ok(false)
-        } else {
-            Err(e)
+    match zram.set_idle(&u32::MAX.to_string()) {
+        Err(e) => {
+            if e.kind() == std::io::ErrorKind::InvalidInput {
+                Ok(false)
+            } else {
+                Err(e)
+            }
         }
-    } else {
-        Ok(true)
+        _ => Ok(true),
     }
 }
 
