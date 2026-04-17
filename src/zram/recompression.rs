@@ -64,9 +64,10 @@ pub enum ZramRecompressionStatus {
 }
 
 /// Check zram recompression setup status by reading `/sys/block/zram0/recomp_algorithm`.
-pub fn get_zram_recompression_status<Z: SysfsZramApi>() -> std::io::Result<ZramRecompressionStatus>
-{
-    match Z::read_recomp_algorithm() {
+pub fn get_zram_recompression_status<Z: SysfsZramApi>(
+    zram: &Z,
+) -> std::io::Result<ZramRecompressionStatus> {
+    match zram.read_recomp_algorithm() {
         Ok(recomp_algorithm) => {
             if recomp_algorithm.is_empty() {
                 Ok(ZramRecompressionStatus::NotConfigured)
@@ -137,6 +138,7 @@ impl ZramRecompression {
     /// Recompress idle or huge zram pages.
     pub fn mark_and_recompress<Z: SysfsZramApi, M: MeminfoApi>(
         &mut self,
+        zram: &Z,
         params: &Params,
         suspend_history: &SuspendHistory,
         idle_marker: &dyn IdleMarker,
@@ -150,6 +152,7 @@ impl ZramRecompression {
 
         if params.huge_idle {
             self.initiate_recompress::<Z, M>(
+                zram,
                 params,
                 Mode::HugeIdle,
                 suspend_history,
@@ -159,6 +162,7 @@ impl ZramRecompression {
         }
         if params.idle {
             self.initiate_recompress::<Z, M>(
+                zram,
                 params,
                 Mode::Idle,
                 suspend_history,
@@ -168,6 +172,7 @@ impl ZramRecompression {
         }
         if params.huge {
             self.initiate_recompress::<Z, M>(
+                zram,
                 params,
                 Mode::Huge,
                 suspend_history,
@@ -181,6 +186,7 @@ impl ZramRecompression {
 
     fn initiate_recompress<Z: SysfsZramApi, M: MeminfoApi>(
         &mut self,
+        zram: &Z,
         params: &Params,
         mode: Mode,
         suspend_history: &SuspendHistory,
@@ -194,7 +200,7 @@ impl ZramRecompression {
                 let idle_age = idle_age.saturating_add(
                     suspend_history.calculate_total_suspend_duration(idle_age, now),
                 );
-                match idle_marker.ensure_idle_pages_marked(idle_age) {
+                match idle_marker.ensure_idle_pages_marked(zram, idle_age) {
                     Ok(true) => Ok(()),
                     Ok(false) => Err(Error::TryMarkIdleAgain),
                     Err(e) => Err(Error::MarkIdle(e)),
@@ -215,7 +221,7 @@ impl ZramRecompression {
             format!("type={mode}")
         };
 
-        Z::recompress(&trigger).map_err(Error::Recompress)?;
+        zram.recompress(&trigger).map_err(Error::Recompress)?;
 
         self.last_recompress_at = Some(now);
 

@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use flags_rust::GetServerConfigurableFlag;
 use log::error;
+use log::warn;
 use rustutils::android::system_properties;
 
 const SERVER_CONFIG_NAMESPACE: &str = "mmd_native";
@@ -51,182 +52,232 @@ pub fn is_zram_enabled() -> bool {
     }
 }
 
-/// bool system properties for mmd.
-///
-/// clippy::enum_variant_names is allowed because we may add more properties.
-#[allow(clippy::enum_variant_names)]
-pub enum BoolProp {
-    /// Whether zram writeback should be enabled.
-    ZramWritebackEnabled,
-    /// Whether zram huge idle page writeback should be enabled.
-    ZramWritebackHugeIdleEnabled,
-    /// Whether zram idle page writeback should be enabled.
-    ZramWritebackIdleEnabled,
-    /// Whether zram huge page writeback should be enabled.
-    ZramWritebackHugeEnabled,
-    /// Whether zram writeback limit should be enabled.
-    ZramWritebackLimitEnabled,
-    /// Whether to use the mmd.zram.writeback.nr_tags to initialize the
-    /// writeback device's queue depth.
-    ZramWritebackUseNrTagsProp,
-    /// Whether zram recompression should be enabled.
-    ZramRecompressionEnabled,
-    /// Whether zram recompression of huge idle pages should be enabled.
-    ZramRecompressionHugeIdleEnabled,
-    /// Whether zram recompression of idle pages should be enabled.
-    ZramRecompressionIdleEnabled,
-    /// Whether zram recompression of huge pages should be enabled.
-    ZramRecompressionHugeEnabled,
+macro_rules! define_flag_enum {
+    (
+        $(#[$enum_attr:meta])*
+        pub enum $enum_name:ident {
+            Output = $out_type:ty;
+            DefaultType = $default_type:ty;
+            Raw = $raw_type:ty;
+            Map = $mapper:expr;
+            PropClass = $style:ident;
+            variants {
+                $(
+                    $(#[$variant_attr:meta])*
+                    $variant:ident => $flag_str:literal
+                ),* $(,)?
+            }
+        }
+    ) => {
+        $(#[$enum_attr])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum $enum_name {
+            $(
+                $(#[$variant_attr])*
+                $variant,
+            )*
+        }
+
+        impl $enum_name {
+            /// Returns the string flag name associated with the enum variant.
+            pub fn flag_name(&self) -> &'static str {
+                match self {
+                    $(
+                        Self::$variant => $flag_str,
+                    )*
+                }
+            }
+
+            define_flag_enum!(@impl_get $style, $out_type, $default_type, $raw_type, $mapper);
+        }
+    };
+    (@impl_get SingleValue, $out_type:ty, $default_type: ty, $raw_type:ty, $mapper:expr) => {
+        /// Gets the value of the property using the implied `read` function.
+        pub fn get(&self, default: $default_type) -> $out_type {
+            if let Some(v) = read::<$raw_type>(self.flag_name(), None) {
+                let mapper = $mapper;
+                mapper(v)
+            } else {
+                default.into()
+            }
+        }
+    };
+    (@impl_get PerDevice, $out_type:ty, $default_type: ty, $raw_type:ty, $mapper:expr) => {
+        /// Gets the value of the property using the implied `read` function.
+        pub fn get(&self, idx: u64, default: $default_type) -> $out_type {
+            if let Some(v) = read::<$raw_type>(self.flag_name(), Some(idx)) {
+                let mapper = $mapper;
+                mapper(v)
+            } else {
+                default.into()
+            }
+        }
+    };
 }
 
-impl BoolProp {
-    fn flag_name(&self) -> &'static str {
-        match self {
-            Self::ZramWritebackEnabled => "zram.writeback.enabled",
-            Self::ZramWritebackHugeIdleEnabled => "zram.writeback.huge_idle.enabled",
-            Self::ZramWritebackIdleEnabled => "zram.writeback.idle.enabled",
-            Self::ZramWritebackLimitEnabled => "zram.writeback.limit.enabled",
-            Self::ZramWritebackHugeEnabled => "zram.writeback.huge.enabled",
-            Self::ZramWritebackUseNrTagsProp => "zram.writeback.use_nr_tags_prop",
-            Self::ZramRecompressionEnabled => "zram.recompression.enabled",
-            Self::ZramRecompressionHugeIdleEnabled => "zram.recompression.huge_idle.enabled",
-            Self::ZramRecompressionIdleEnabled => "zram.recompression.idle.enabled",
-            Self::ZramRecompressionHugeEnabled => "zram.recompression.huge.enabled",
-        }
-    }
-
-    /// Gets the value of the property.
-    pub fn get(&self, default: bool) -> bool {
-        if let Some(v) = read(self.flag_name()) {
-            v
-        } else {
-            default
-        }
-    }
-}
-
-/// u64 system properties for mmd.
-///
-/// clippy::enum_variant_names is allowed because we may add more properties.
-#[allow(clippy::enum_variant_names)]
-pub enum U64Prop {
-    /// Minimum bytes to write back in 1 round.
-    ZramWritebackMinBytes,
-    /// Maximum bytes to write back in 1 round.
-    ZramWritebackMaxBytes,
-    /// Maximum bytes to write back in 1 day.
-    ZramWritebackMaxBytesPerDay,
-    /// Minimum size in bytes of a compresed page in zram to be eligible for recompression.
-    ZramRecompressionThresholdBytes,
-    /// Minimum free disk space in MiB required to set up the writeback device.
-    ZramWritebackMinFreeSpaceMib,
-    /// The vendor configured nr_tags of the block device backing zram writeback.
-    ZramWritebackNrTags,
-}
-
-impl U64Prop {
-    fn flag_name(&self) -> &'static str {
-        match self {
-            Self::ZramWritebackMinBytes => "zram.writeback.min_bytes",
-            Self::ZramWritebackMaxBytes => "zram.writeback.max_bytes",
-            Self::ZramWritebackMaxBytesPerDay => "zram.writeback.max_bytes_per_day",
-            Self::ZramRecompressionThresholdBytes => "zram.recompression.threshold_bytes",
-            Self::ZramWritebackMinFreeSpaceMib => "zram.writeback.min_free_space_mib",
-            Self::ZramWritebackNrTags => "zram.writeback.nr_tags",
-        }
-    }
-
-    /// Gets the value of the property.
-    pub fn get(&self, default: u64) -> u64 {
-        if let Some(v) = read(self.flag_name()) {
-            v
-        } else {
-            default
+define_flag_enum! {
+    /// bool system properties for mmd.
+    pub enum BoolProp {
+        Output = bool;
+        DefaultType = bool;
+        Raw = bool;
+        Map = std::convert::identity;
+        PropClass = SingleValue;
+        variants {
+            /// Whether zram writeback should be enabled.
+            ZramWritebackEnabled => "zram.writeback.enabled",
+            /// Whether zram writeback limit should be enabled.
+            ZramWritebackLimitEnabled => "zram.writeback.limit.enabled",
+            /// Whether to use the mmd.zram.writeback.nr_tags to initialize the
+            /// writeback device's queue depth.
+            ZramWritebackUseNrTagsProp => "zram.writeback.use_nr_tags_prop",
         }
     }
 }
 
-/// Duration system properties for mmd in seconds.
-///
-/// clippy::enum_variant_names is allowed because we may add more properties.
-#[allow(clippy::enum_variant_names)]
-pub enum SecondsProp {
-    /// Minimum interval between writeback attempts.
-    ZramWritebackBackoff,
-    /// Minimum seconds to use for calculating idle page age for writeback
-    /// based on memory utilization.
-    ZramWritebackMinIdle,
-    /// Maximum seconds to use for calculating idle page age for writeback
-    /// based on memory utilization.
-    ZramWritebackMaxIdle,
-    /// Minimum interval between recompression attempts.
-    ZramRecompressionBackoff,
-    /// Minimum seconds to use for calculating idle page age for recompression
-    /// based on memory utilization.
-    ZramRecompressionMinIdle,
-    /// Maximum seconds to use for calculating idle page age for recompression
-    /// based on memory utilization.
-    ZramRecompressionMaxIdle,
-}
-
-impl SecondsProp {
-    fn flag_name(&self) -> &'static str {
-        match self {
-            Self::ZramWritebackBackoff => "zram.writeback.backoff_seconds",
-            Self::ZramWritebackMinIdle => "zram.writeback.min_idle_seconds",
-            Self::ZramWritebackMaxIdle => "zram.writeback.max_idle_seconds",
-            Self::ZramRecompressionBackoff => "zram.recompression.backoff_seconds",
-            Self::ZramRecompressionMinIdle => "zram.recompression.min_idle_seconds",
-            Self::ZramRecompressionMaxIdle => "zram.recompression.max_idle_seconds",
-        }
-    }
-
-    /// Gets the value of the property.
-    pub fn get(&self, default: Duration) -> Duration {
-        if let Some(v) = read::<u64>(self.flag_name()) {
-            Duration::from_secs(v)
-        } else {
-            default
+define_flag_enum! {
+    /// bool system properties for mmd.
+    pub enum PerDeviceBoolProp {
+        Output = bool;
+        DefaultType = bool;
+        Raw = bool;
+        Map = std::convert::identity;
+        PropClass = PerDevice;
+        variants {
+            /// Whether zram huge idle page writeback should be enabled.
+            ZramWritebackHugeIdleEnabled => "zram.writeback.huge_idle.enabled",
+            /// Whether zram idle page writeback should be enabled.
+            ZramWritebackIdleEnabled => "zram.writeback.idle.enabled",
+            /// Whether zram huge page writeback should be enabled.
+            ZramWritebackHugeEnabled => "zram.writeback.huge.enabled",
+            /// Whether zram recompression should be enabled.
+            ZramRecompressionEnabled => "zram.recompression.enabled",
+            /// Whether zram recompression of huge idle pages should be enabled.
+            ZramRecompressionHugeIdleEnabled => "zram.recompression.huge_idle.enabled",
+            /// Whether zram recompression of idle pages should be enabled.
+            ZramRecompressionIdleEnabled => "zram.recompression.idle.enabled",
+            /// Whether zram recompression of huge pages should be enabled.
+            ZramRecompressionHugeEnabled => "zram.recompression.huge.enabled",
         }
     }
 }
 
-/// String system properties for mmd.
-///
-/// clippy::enum_variant_names is allowed because we may add more properties.
-#[allow(clippy::enum_variant_names)]
-pub enum StringProp {
-    /// Zram device size in bytes, or a percentage of device memory.
-    ZramSize,
-    /// Zram compression algorithm to use.
-    ZramCompAlgorithm,
-    /// The size of the writeback device in bytes or as a percentage of
-    /// the data partition.
-    ZramWritebackDeviceSize,
-    /// Zram recompression algorithm to use.
-    ZramRecompressionAlgorithm,
-}
-
-impl StringProp {
-    fn flag_name(&self) -> &'static str {
-        match self {
-            Self::ZramSize => "zram.size",
-            Self::ZramCompAlgorithm => "zram.comp_algorithm",
-            Self::ZramWritebackDeviceSize => "zram.writeback.device_size",
-            Self::ZramRecompressionAlgorithm => "zram.recompression.algorithm",
+define_flag_enum! {
+    /// u64 system properties for mmd.
+    pub enum U64Prop {
+        Output = u64;
+        DefaultType = u64;
+        Raw = u64;
+        Map = std::convert::identity;
+        PropClass = SingleValue;
+        variants {
+            /// Number of zram devices to initialize.
+            ZramNumDevices =>"zram.num_devices",
+            /// Minimum bytes to write back in 1 round.
+            ZramWritebackMinBytes => "zram.writeback.min_bytes",
+            /// Maximum bytes to write back in 1 round.
+            ZramWritebackMaxBytes => "zram.writeback.max_bytes",
+            /// Maximum bytes to write back in 1 day.
+            ZramWritebackMaxBytesPerDay => "zram.writeback.max_bytes_per_day",
+            /// Minimum free disk space in MiB required to set up the
+            /// writeback device.
+            ZramWritebackMinFreeSpaceMib => "zram.writeback.min_free_space_mib",
+            /// The vendor configured nr_tags of the block device backing
+            /// zram writeback.
+            ZramWritebackNrTags => "zram.writeback.nr_tags",
         }
     }
+}
 
-    /// Gets the value of the property.
-    pub fn get<T: ToString + ?Sized>(&self, default: &T) -> String {
-        read(self.flag_name()).unwrap_or_else(|| default.to_string())
+define_flag_enum! {
+    /// u64 system properties for mmd.
+    pub enum PerDeviceU64Prop {
+        Output = u64;
+        DefaultType = u64;
+        Raw = u64;
+        Map = std::convert::identity;
+        PropClass = PerDevice;
+        variants {
+            /// Priority value to pass to swapon.
+            ZramDevicePriority => "zram.device_priority",
+            /// Minimum size in bytes of a compresed page in zram to be
+            /// eligible for recompression.
+            ZramRecompressionThresholdBytes => "zram.recompression.threshold_bytes",
+        }
     }
 }
 
-fn read<T: FromStr>(flag_name: &str) -> Option<T> {
+define_flag_enum! {
+    /// Duration system properties for mmd in seconds.
+    pub enum SecondsProp {
+        Output = Duration;
+        DefaultType = Duration;
+        Raw = u64;
+        Map = Duration::from_secs;
+        PropClass = SingleValue;
+        variants {
+            /// Minimum interval between writeback attempts.
+            ZramWritebackBackoff => "zram.writeback.backoff_seconds",
+            /// Minimum seconds to use for calculating idle page age for
+            /// writeback based on memory utilization.
+            ZramWritebackMinIdle => "zram.writeback.min_idle_seconds",
+            /// Maximum seconds to use for calculating idle page age for
+            /// writeback based on memory utilization.
+            ZramWritebackMaxIdle => "zram.writeback.max_idle_seconds",
+            /// Minimum interval between recompression attempts.
+            ZramRecompressionBackoff => "zram.recompression.backoff_seconds",
+            /// Minimum seconds to use for calculating idle page age for
+            /// recompression based on memory utilization.
+            ZramRecompressionMinIdle => "zram.recompression.min_idle_seconds",
+            /// Maximum seconds to use for calculating idle page age for
+            /// recompression based on memory utilization.
+            ZramRecompressionMaxIdle => "zram.recompression.max_idle_seconds",
+        }
+    }
+}
+
+define_flag_enum! {
+    /// String system properties for mmd.
+    pub enum PerDeviceStringProp {
+        Output = String;
+        DefaultType = &str;
+        Raw = String;
+        Map = std::convert::identity;
+        PropClass = PerDevice;
+        variants {
+            /// Zram device size in bytes, or a percentage of device memory.
+            ZramSize => "zram.size",
+            /// Zram compression algorithm to use.
+            ZramCompAlgorithm => "zram.comp_algorithm",
+            /// The size of the writeback device in bytes or as a percentage of
+            /// the data partition.
+            ZramWritebackDeviceSize => "zram.writeback.device_size",
+            /// Zram recompression algorithm to use.
+            ZramRecompressionAlgorithm => "zram.recompression.algorithm",
+        }
+    }
+}
+
+fn parse_property_string<T: FromStr>(flag: &str, val: &str, idx: Option<u64>) -> Option<T> {
+    let vals: Vec<&str> = val.split(',').collect();
+    if vals.len() == 1 {
+        return vals[0].parse().ok();
+    }
+    if idx.is_none() && vals.len() != 1 {
+        warn!("Multiple values specified for single value {flag}, defaulting to first value");
+    }
+    let mut idx = idx.unwrap_or(0) as usize;
+    if idx >= vals.len() {
+        warn!("Insufficient number of values for {flag}, defaulting to first value");
+        idx = 0;
+    }
+    vals[idx].parse().ok()
+}
+
+fn read<T: FromStr>(flag_name: &str, idx: Option<u64>) -> Option<T> {
     let value = GetServerConfigurableFlag(SERVER_CONFIG_NAMESPACE, flag_name, "");
     if !value.is_empty() {
-        if let Ok(v) = value.parse() {
+        if let Some(v) = parse_property_string(flag_name, &value, idx) {
             return Some(v);
         }
         error!("failed to parse server config flag: {flag_name}={value}");
@@ -236,7 +287,7 @@ fn read<T: FromStr>(flag_name: &str) -> Option<T> {
     let property_name = generate_property_name(flag_name);
     match system_properties::read(&property_name) {
         Ok(Some(v)) => {
-            if let Ok(v) = v.parse() {
+            if let Some(v) = parse_property_string(flag_name, &v, idx) {
                 return Some(v);
             } else {
                 error!("failed to parse system property: {property_name}={v}");
@@ -275,6 +326,6 @@ mod tests {
 
     #[test]
     fn string_prop() {
-        StringProp::ZramSize.get("1%");
+        PerDeviceStringProp::ZramSize.get(0, "1%");
     }
 }
