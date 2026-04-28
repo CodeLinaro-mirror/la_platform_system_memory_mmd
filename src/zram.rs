@@ -25,6 +25,7 @@ use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 
+use nix::fcntl::AT_FDCWD;
 use nix::sys::stat::FchmodatFlags;
 use nix::sys::stat::Mode;
 use nix::unistd::User;
@@ -126,7 +127,7 @@ impl SysfsZramApiImpl {
             }
 
             nix::unistd::chown(path, None, Some(uuid.gid))?;
-            nix::sys::stat::fchmodat(None, path, *mode, FchmodatFlags::FollowSymlink)?;
+            nix::sys::stat::fchmodat(AT_FDCWD, path, *mode, FchmodatFlags::FollowSymlink)?;
         }
 
         Ok(())

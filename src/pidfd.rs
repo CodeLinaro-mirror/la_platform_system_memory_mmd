@@ -26,7 +26,7 @@ static KERNEL_VERSION: OnceLock<(u32, u32)> = OnceLock::new();
 
 // On GKI 6.12+ kernels, pidfds have unique inodes in pidfdfs
 fn pidfd_equals_fstat(pidfd1: &OwnedFd, pidfd2: &OwnedFd) -> std::io::Result<bool> {
-    Ok(fstat(pidfd1.as_raw_fd())?.st_ino == fstat(pidfd2.as_raw_fd())?.st_ino)
+    Ok(fstat(pidfd1)?.st_ino == fstat(pidfd2)?.st_ino)
 }
 
 // On GKI 6.6 and earlier, pidfds share the same anon inode, so
