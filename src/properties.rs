@@ -131,6 +131,9 @@ define_flag_enum! {
             /// Whether to use the mmd.zram.writeback.nr_tags to initialize the
             /// writeback device's queue depth.
             ZramWritebackUseNrTagsProp => "zram.writeback.use_nr_tags_prop",
+            /// Whether zram idle page age calculation considers suspend
+            /// duration as idle.
+            ZramIdlePageSuspendIsIdle => "zram.idle_page.suspend_is_idle",
         }
     }
 }

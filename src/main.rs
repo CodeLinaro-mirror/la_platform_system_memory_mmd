@@ -51,6 +51,7 @@ use mmd_aidl_interface::aidl::android::os::IMmd::BnMmd;
 use mmd_android::atom::report_zram_bd_stat;
 use mmd_android::atom::report_zram_io_stat;
 use mmd_android::atom::report_zram_mm_stat;
+use mmd_android::properties::BoolProp;
 use mmd_android::properties::SecondsProp;
 use mmd_android::properties::U64Prop;
 use rustutils::android::system_properties;
@@ -82,7 +83,7 @@ struct ZramContext<Z: SysfsZramApi, T: TimeApi> {
     zram_devices: Vec<Z>,
     zram_writeback: Option<ZramWriteback>,
     zram_recompression: Option<ZramRecompression>,
-    suspend_history: SuspendHistory,
+    suspend_history: Option<SuspendHistory>,
     idle_marker: ZramIdleMarker<Z, T>,
     last_maintenance_at: Instant,
 }
@@ -191,11 +192,12 @@ fn main() {
         }
     }
 
+    let monitor_suspend_history: bool = !BoolProp::ZramIdlePageSuspendIsIdle.get(false);
     let ctx = Arc::new(Mutex::new(ZramContext {
         zram_devices,
         zram_writeback,
         zram_recompression,
-        suspend_history: SuspendHistory::new(),
+        suspend_history: monitor_suspend_history.then(SuspendHistory::new),
         idle_marker,
         last_maintenance_at: Instant::now(),
     }));
@@ -204,30 +206,33 @@ fn main() {
     let mmd_service_binder = BnMmd::new_binder(mmd_service, BinderFeatures::default());
     binder::add_service("mmd", mmd_service_binder.as_binder()).expect("register service");
 
-    let ctx_clone = ctx.clone();
-    let suspend_monitor_thread_handle = std::thread::spawn(move || {
-        let mut suspend_monitor = SuspendMonitor::<TimeApiImpl>::new();
-        loop {
-            // Storing suspend duration log in 1 hour interval has a good enough resolution to
-            // adjust 2 (for zram recompression) ~ 25 (for zram writeback) hours idle duration at
-            // SuspendHistory.
-            std::thread::sleep(Duration::from_secs(3600));
+    let suspend_monitor_thread_handle = if monitor_suspend_history {
+        let ctx_clone = ctx.clone();
+        Some(std::thread::spawn(move || {
+            let mut suspend_monitor = SuspendMonitor::<TimeApiImpl>::new();
+            loop {
+                // Storing suspend duration log in 1 hour interval has a good enough resolution to
+                // adjust 2 (for zram recompression) ~ 25 (for zram writeback) hours idle duration at
+                // SuspendHistory.
+                std::thread::sleep(Duration::from_secs(3600));
 
-            let max_idle_duration = std::cmp::max(
-                SecondsProp::ZramWritebackMaxIdle
-                    .get(mmd::zram::writeback::Params::default().max_idle),
-                SecondsProp::ZramRecompressionMaxIdle
-                    .get(mmd::zram::recompression::Params::default().max_idle),
-            );
-            let (suspend_duration, now_boot) = suspend_monitor.generate_suspend_duration();
-            let mut ctx = ctx_clone.lock().expect("mmd aborts on panics");
-            ctx.suspend_history.record_suspend_duration(
-                suspend_duration,
-                now_boot,
-                max_idle_duration,
-            );
-        }
-    });
+                let max_idle_duration = std::cmp::max(
+                    SecondsProp::ZramWritebackMaxIdle
+                        .get(mmd::zram::writeback::Params::default().max_idle),
+                    SecondsProp::ZramRecompressionMaxIdle
+                        .get(mmd::zram::recompression::Params::default().max_idle),
+                );
+                let (suspend_duration, now_boot) = suspend_monitor.generate_suspend_duration();
+                let mut ctx = ctx_clone.lock().expect("mmd aborts on panics");
+                ctx.suspend_history
+                    .as_mut()
+                    .expect("mmd aborts on panics")
+                    .record_suspend_duration(suspend_duration, now_boot, max_idle_duration);
+            }
+        }))
+    } else {
+        None
+    };
 
     // mmd sends reports of zram stats if zram is activated on the device regardless of who (mmd or
     // others) manages zram.
@@ -249,7 +254,9 @@ fn main() {
 
     binder::ProcessState::join_thread_pool();
 
-    suspend_monitor_thread_handle.join().expect("thread join");
+    if let Some(handle) = suspend_monitor_thread_handle {
+        handle.join().expect("thread join");
+    }
 }
 
 /// Whether zram idle aging is supported.

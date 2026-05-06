@@ -101,7 +101,7 @@ fn create_zram_context_with_untracked_marker() -> ZramContext<MockSysfsZramApi, 
             DEFAULT_ZRAM_WRITEBACK_SIZE,
         )),
         zram_recompression: Some(ZramRecompression::new()),
-        suspend_history: SuspendHistory::new(),
+        suspend_history: Some(SuspendHistory::new()),
         idle_marker: ZramIdleMarker::Untracked(UntrackedIdleMarker::new()),
         last_maintenance_at: Instant::now(),
     }
@@ -143,7 +143,7 @@ fn handle_zram_maintenance_success() {
             DEFAULT_ZRAM_WRITEBACK_SIZE,
         )),
         zram_recompression: Some(ZramRecompression::new()),
-        suspend_history: SuspendHistory::new(),
+        suspend_history: Some(SuspendHistory::new()),
         idle_marker: ZramIdleMarker::<_, TimeApiImpl>::Tracked(
             TrackedIdleMarker::<MockSysfsZramApi>::new(),
         ),
@@ -870,7 +870,7 @@ fn test_is_zram_maintenance_supported() {
         zram_devices: vec![SysfsZramApiImpl::new(0)],
         zram_writeback: None,
         zram_recompression: None,
-        suspend_history: SuspendHistory::new(),
+        suspend_history: Some(SuspendHistory::new()),
         idle_marker: ZramIdleMarker::<_, TimeApiImpl>::Tracked(
             TrackedIdleMarker::<SysfsZramApiImpl>::new()
         ),
@@ -882,7 +882,7 @@ fn test_is_zram_maintenance_supported() {
         zram_devices: vec![SysfsZramApiImpl::new(0)],
         zram_writeback: Some(ZramWriteback::new(1024 * 1024, 1024 * 1024)),
         zram_recompression: None,
-        suspend_history: SuspendHistory::new(),
+        suspend_history: Some(SuspendHistory::new()),
         idle_marker: ZramIdleMarker::<_, TimeApiImpl>::Tracked(
             TrackedIdleMarker::<SysfsZramApiImpl>::new()
         ),
@@ -894,7 +894,7 @@ fn test_is_zram_maintenance_supported() {
         zram_devices: vec![SysfsZramApiImpl::new(0)],
         zram_writeback: None,
         zram_recompression: Some(ZramRecompression::new()),
-        suspend_history: SuspendHistory::new(),
+        suspend_history: Some(SuspendHistory::new()),
         idle_marker: ZramIdleMarker::<_, TimeApiImpl>::Tracked(
             TrackedIdleMarker::<SysfsZramApiImpl>::new()
         ),
@@ -906,7 +906,7 @@ fn test_is_zram_maintenance_supported() {
         zram_devices: vec![SysfsZramApiImpl::new(0)],
         zram_writeback: Some(ZramWriteback::new(1024 * 1024, 1024 * 1024)),
         zram_recompression: Some(ZramRecompression::new()),
-        suspend_history: SuspendHistory::new(),
+        suspend_history: Some(SuspendHistory::new()),
         idle_marker: ZramIdleMarker::<_, TimeApiImpl>::Tracked(
             TrackedIdleMarker::<SysfsZramApiImpl>::new()
         ),

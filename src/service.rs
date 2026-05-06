@@ -433,7 +433,7 @@ fn handle_zram_maintenance<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
             zram_devices,
             zram_writeback,
             params,
-            suspend_history,
+            suspend_history.as_ref(),
             idle_marker.as_idle_marker(),
             atom,
         ) {
@@ -451,7 +451,7 @@ fn handle_zram_maintenance<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
                 zram,
                 zram_recompression,
                 params,
-                suspend_history,
+                suspend_history.as_ref(),
                 idle_marker.as_idle_marker(),
                 atom,
             ) {
@@ -477,7 +477,7 @@ fn handle_zram_recompression<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
     zram: &Z,
     zram_recompression: &mut ZramRecompression,
     params: &mmd::zram::recompression::Params,
-    suspend_history: &SuspendHistory,
+    suspend_history: Option<&SuspendHistory>,
     idle_marker: &dyn IdleMarker,
     atom: &mut ZramMaintenanceExecuted,
 ) -> bool {
@@ -512,7 +512,7 @@ fn handle_zram_writeback<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
     zram_devices: &[Z],
     zram_writeback: &mut ZramWriteback,
     params: &mmd::zram::writeback::Params,
-    suspend_history: &SuspendHistory,
+    suspend_history: Option<&SuspendHistory>,
     idle_marker: &dyn IdleMarker,
     atom: &mut ZramMaintenanceExecuted,
 ) -> bool {

@@ -138,7 +138,7 @@ fn mark_and_flush_pages() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             TimeApiImpl::get_boot_time()
         )
@@ -166,7 +166,7 @@ fn mark_and_flush_pages_before_backoff() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             base_time
         )
@@ -180,7 +180,7 @@ fn mark_and_flush_pages_before_backoff() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             base_time.checked_add(Duration::from_secs(99)).unwrap()
         ),
@@ -213,7 +213,7 @@ fn mark_and_flush_pages_after_backoff() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             base_time
         )
@@ -231,7 +231,7 @@ fn mark_and_flush_pages_after_backoff() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             base_time.checked_add(Duration::from_secs(100)).unwrap()
         )
@@ -267,7 +267,7 @@ fn mark_and_flush_pages_idle_time() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             TimeApiImpl::get_boot_time()
         )
@@ -308,7 +308,7 @@ fn mark_and_flush_pages_try_mark_idle_again() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             time_before_threshold
         ),
@@ -323,7 +323,7 @@ fn mark_and_flush_pages_try_mark_idle_again() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             time_after_threshold
         )
@@ -361,7 +361,43 @@ fn mark_and_flush_pages_idle_time_adjusted_by_suspend_duration() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
+            &idle_marker,
+            boot_now
+        )
+        .is_ok());
+}
+
+#[test]
+fn mark_and_flush_pages_idle_time_not_adjusted_by_suspend_duration() {
+    let mut mock = MockContext::new();
+    mock.zram.expect_write_writeback_limit().returning(|_| Ok(()));
+    mock.zram.expect_writeback().returning(|_| Ok(()));
+    mock.zram.expect_read_bd_stat().returning(|| Ok("0 0 0".to_string()));
+    let meminfo = "MemTotal: 10000 kB
+        MemAvailable: 8000 kB";
+    mock.read_meminfo.expect().returning(|| Ok(meminfo.to_string()));
+    mock.setup_default_writeback_limit_read();
+    let params = Params {
+        per_device_params: vec![PerDeviceParams { huge_idle: true, idle: true, huge: false }],
+        min_idle: Duration::from_secs(3600),
+        max_idle: Duration::from_secs(4000),
+        ..Default::default()
+    };
+    let stats = default_stats(&params);
+    let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
+    let boot_now = BootTime::from_duration(Duration::from_secs(12345));
+    let mut zram_writeback =
+        ZramWriteback::new(DEFAULT_TOTAL_ZRAM_SIZE, DEFAULT_ZRAM_WRITEBACK_SIZE);
+
+    mock.zram.expect_set_idle().with(eq("3747")).times(2).returning(|_| Ok(()));
+
+    assert!(zram_writeback
+        .mark_and_flush_pages::<MockSysfsZramApi, MockMeminfoApi>(
+            &[&mock.zram],
+            &params,
+            &stats,
+            None,
             &idle_marker,
             boot_now
         )
@@ -391,7 +427,7 @@ fn mark_and_flush_pages_calculate_idle_failure() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             TimeApiImpl::get_boot_time()
         ),
@@ -421,7 +457,7 @@ fn mark_and_flush_pages_mark_idle_failure() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             TimeApiImpl::get_boot_time()
         ),
@@ -456,7 +492,7 @@ fn mark_and_flush_pages_skip_huge_idle() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             TimeApiImpl::get_boot_time()
         )
@@ -490,7 +526,7 @@ fn mark_and_flush_pages_skip_idle() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             TimeApiImpl::get_boot_time()
         )
@@ -524,7 +560,7 @@ fn mark_and_flush_pages_skip_huge() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             TimeApiImpl::get_boot_time()
         )
@@ -558,7 +594,7 @@ fn mark_and_flush_pages_write_limit_from_orig_data_size() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             TimeApiImpl::get_boot_time()
         )
@@ -593,7 +629,7 @@ fn mark_and_flush_pages_write_limit_capped_by_current_writeback_size() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             TimeApiImpl::get_boot_time()
         )
@@ -627,7 +663,7 @@ fn mark_and_flush_pages_write_limit_capped_by_min_pages() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             TimeApiImpl::get_boot_time()
         ),
@@ -663,7 +699,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit_with_no_log() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             TimeApiImpl::get_boot_time()
         )
@@ -703,7 +739,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             base_point
         )
@@ -717,7 +753,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             base_point.checked_add(Duration::from_secs(3600)).unwrap()
         )
@@ -756,7 +792,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit_expired() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             base_point
         )
@@ -769,7 +805,7 @@ fn mark_and_flush_pages_write_limit_capped_by_daily_limit_expired() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             base_point.checked_add(Duration::from_secs(24 * 3600)).unwrap()
         )
@@ -806,7 +842,7 @@ fn mark_and_flush_pages_skip_on_write_limit() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             TimeApiImpl::get_boot_time()
         )
@@ -843,7 +879,7 @@ fn mark_and_flush_pages_skip_next_by_daily_limit() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             base_point
         )
@@ -856,7 +892,7 @@ fn mark_and_flush_pages_skip_next_by_daily_limit() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             base_point.checked_add(params.backoff_duration).unwrap()
         ),
@@ -875,7 +911,7 @@ fn mark_and_flush_pages_skip_next_by_daily_limit() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             base_point.checked_add(Duration::from_secs(24 * 3600)).unwrap()
         )
@@ -910,7 +946,7 @@ fn mark_and_flush_pages_fails_to_record_history_by_writeback_error() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             base_point
         )
@@ -927,7 +963,7 @@ fn mark_and_flush_pages_fails_to_record_history_by_writeback_error() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             base_point.checked_add(params.backoff_duration).unwrap(),
         )
@@ -963,7 +999,7 @@ fn mark_and_flush_pages_fails_to_record_history_by_limit_load_error() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             base_point
         )
@@ -976,7 +1012,7 @@ fn mark_and_flush_pages_fails_to_record_history_by_limit_load_error() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             base_point.checked_add(params.backoff_duration).unwrap()
         ),
@@ -1013,7 +1049,7 @@ fn mark_and_flush_pages_eio_due_consuming_writeback_limit() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             base_point
         )
@@ -1026,7 +1062,7 @@ fn mark_and_flush_pages_eio_due_consuming_writeback_limit() {
             &[&mock.zram],
             &params,
             &stats,
-            &suspend_history,
+            Some(&suspend_history),
             &idle_marker,
             base_point.checked_add(params.backoff_duration).unwrap()
         ),
@@ -1070,7 +1106,7 @@ fn mark_and_flush_pages_output_details() {
         &[&mock.zram],
         &params,
         &stats,
-        &suspend_history,
+        Some(&suspend_history),
         &idle_marker,
         TimeApiImpl::get_boot_time(),
     );
@@ -1135,7 +1171,7 @@ fn mark_and_flush_pages_multiple_devices() {
         &[&mock.zram, &zram2],
         &params,
         &stats,
-        &suspend_history,
+        Some(&suspend_history),
         &idle_marker,
         TimeApiImpl::get_boot_time(),
     );
@@ -1200,7 +1236,7 @@ fn mark_and_flush_pages_multiple_devices_limit() {
         &[&mock.zram, &zram2],
         &params,
         &stats,
-        &suspend_history,
+        Some(&suspend_history),
         &idle_marker,
         TimeApiImpl::get_boot_time(),
     );

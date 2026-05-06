@@ -122,16 +122,21 @@ using below system properties:
     pages to be considered for recompression. Default = `1024` (1 KiB).
 *   `mmd.zram.recompression.huge.enabled`: whether to enable HUGE page
     recompression. Default = `true`.
-*   `mmd.zram.recompression.idle.enabled`:`whether to enable IDLE page
+*   `mmd.zram.recompression.idle.enabled`: whether to enable IDLE page
     recompression. Default =`true`.
 *   `mmd.zram.recompression.huge_idle.enabled`: whether to enable HUGE_IDLE page
     recompression. Default = `true`.
+
+**mmd ZRAM writeback and recompression shared policies:**
+
+*   `mmd.zram.idle_page.suspend_is_idle`: whether to consider suspend duration
+    as idle page age. Default = `false`.
 
 ### Per-zram device properties
 
 When `mmd.zram.num_devices` is greater than one, some properties can optionally
 be configured on a per-zram device basis by setting the property to a comma
-seperated value containing exactly `mmd.zram.num_devies` elements. Those
+seperated value containing exactly `mmd.zram.num_devices` elements. Those
 properties are:
 
 *    `mmd.zram.size`

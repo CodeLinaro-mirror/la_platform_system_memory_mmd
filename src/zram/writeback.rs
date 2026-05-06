@@ -340,7 +340,7 @@ impl ZramWriteback {
         zram_devices: &[&Z],
         params: &Params,
         stats: &Stats,
-        suspend_history: &SuspendHistory,
+        suspend_history: Option<&SuspendHistory>,
         idle_marker: &dyn IdleMarker,
         now: BootTime,
     ) -> Result<WritebackDetails> {
@@ -443,7 +443,7 @@ impl ZramWriteback {
         zram: &Z,
         params: &Params,
         mode: Mode,
-        suspend_history: &SuspendHistory,
+        suspend_history: Option<&SuspendHistory>,
         idle_marker: &dyn IdleMarker,
         details: &mut WritebackModeDetails,
         now: BootTime,
@@ -451,10 +451,12 @@ impl ZramWriteback {
         match mode {
             Mode::HugeIdle | Mode::Idle => {
                 let idle_age = calculate_idle_time::<M>(params.min_idle, params.max_idle)?;
-                // Adjust idle age by suspend duration.
-                let idle_age = idle_age.saturating_add(
-                    suspend_history.calculate_total_suspend_duration(idle_age, now),
-                );
+                let idle_age = match suspend_history {
+                    Some(suspend_history) => idle_age.saturating_add(
+                        suspend_history.calculate_total_suspend_duration(idle_age, now),
+                    ),
+                    None => idle_age,
+                };
                 match idle_marker.ensure_idle_pages_marked(zram, idle_age) {
                     Ok(true) => Ok(()),
                     Ok(false) => Err(Error::TryMarkIdleAgain),
