@@ -175,8 +175,11 @@ impl Default for Params {
             min_bytes: 5 << 20,
             // 300 MiB
             max_bytes: 300 << 20,
-            // 1 GiB
-            max_bytes_per_day: 1 << 30,
+            // 24 GB daily writeback limit; set significantly below UFS endurance thresholds to
+            // ensure no impact on device lifetime. This provides ample headroom for ZRAM
+            // writeback, an opportunistic operation that is unlikely to be constrained by this
+            // ceiling.
+            max_bytes_per_day: 24 << 30,
         }
     }
 }
