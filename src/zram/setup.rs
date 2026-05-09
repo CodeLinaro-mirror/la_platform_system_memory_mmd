@@ -25,6 +25,7 @@ use std::fs::File;
 use std::fs::OpenOptions;
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::io::AsRawFd;
 use std::path::Path;
 
 use dm::loopdevice;
@@ -52,6 +53,12 @@ pub trait SetupApi {
     fn read_swap_areas() -> io::Result<String>;
     /// Set up a new loop device for a backing file with size.
     fn attach_loop_device(file: &File, device_size: u64) -> anyhow::Result<loopdevice::LoopDevice>;
+}
+
+mod internal {
+    const BLK_IOC_MAGIC: u8 = 0x12;
+    const BLK_IOC_GETSIZE64: u8 = 114;
+    nix::ioctl_read!(blk_ioc_getsize64, BLK_IOC_MAGIC, BLK_IOC_GETSIZE64, u64);
 }
 
 /// The implementation of [SetupApi].
@@ -87,6 +94,17 @@ impl SetupApi for SetupApiImpl {
             &loopdevice::LoopConfigOptions { direct_io: true, writable: true, autoclear: true },
         )
     }
+}
+
+/// Gets the size of a block device in bytes
+pub fn get_block_device_size(path: &str) -> io::Result<u64> {
+    let file = File::open(path)?;
+    let fd = file.as_raw_fd();
+    let mut size: u64 = 0;
+
+    // SAFETY: fd is a valid file descriptor and size is a valid stack variable.
+    let _ = unsafe { internal::blk_ioc_getsize64(fd, &mut size) }?;
+    Ok(size)
 }
 
 /// Mutex to synchronize tests using [MockSetupApi].

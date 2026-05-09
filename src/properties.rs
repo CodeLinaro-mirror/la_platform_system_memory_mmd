@@ -257,6 +257,8 @@ define_flag_enum! {
             ZramWritebackDeviceSize => "zram.writeback.device_size",
             /// Zram recompression algorithm to use.
             ZramRecompressionAlgorithm => "zram.recompression.algorithm",
+            /// The name of the partition to use for the writeback device.
+            ZramWritebackPartitionName => "zram.writeback.partition_name",
         }
     }
 }

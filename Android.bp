@@ -62,6 +62,7 @@ rust_defaults {
     rustlibs: [
         "libam_flags_rust",
         "libanyhow",
+        "libdm_rust",
         "liblogger",
         "liblog_rust",
         "libmmd_flags_rust",

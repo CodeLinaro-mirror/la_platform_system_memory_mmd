@@ -18,10 +18,12 @@
 
 use std::fmt;
 use std::path::Path;
+use std::path::PathBuf;
 use std::thread::JoinHandle;
 
 use anyhow::anyhow;
 use anyhow::Context;
+use dm::loopdevice::LoopDevice;
 use log::error;
 use log::info;
 use log::warn;
@@ -34,6 +36,7 @@ use mmd::zram::recompression::ZramRecompressionStatus;
 use mmd::zram::setup::activate_zram;
 use mmd::zram::setup::create_zram_writeback_device;
 use mmd::zram::setup::enable_zram_writeback_limit;
+use mmd::zram::setup::get_block_device_size;
 use mmd::zram::setup::get_supported_compression_algorithms;
 use mmd::zram::setup::is_zram_swap_activated;
 use mmd::zram::setup::SetupApiImpl;
@@ -60,6 +63,11 @@ use statslog_rust::zram_setup_executed::RecompressionSetupResult;
 use statslog_rust::zram_setup_executed::WritebackSetupResult;
 use statslog_rust::zram_setup_executed::ZramSetupExecuted;
 use statslog_rust::zram_setup_executed::ZramSetupResult;
+
+// This is the hardcoded output path where vold initializes a per-boot
+// encrypted partition aliased on top of the physical partition specified
+// by mmd.zram.writeback.partition_name.
+const PRECREATED_ZRAM_WB_PATH: &str = "/dev/block/mapper/zram_wb";
 
 const DEFAULT_ZRAM_WRITEBACK_ENABLED: bool = false;
 
@@ -96,7 +104,10 @@ impl fmt::Debug for WritebackSetupError {
 
 fn setup_zram_writeback(
     zram: &SysfsZramApiImpl,
-) -> Result<(u64, Option<JoinHandle<()>>), WritebackSetupError> {
+) -> Result<
+    (u64, Option<JoinHandle<()>>, WritebackSetupResult, Option<LoopDevice>),
+    WritebackSetupError,
+> {
     let zram_writeback_status =
         get_zram_writeback_status(zram).map_err(|e| WritebackSetupError {
             source: e.into(),
@@ -134,44 +145,15 @@ fn setup_zram_writeback(
             })?;
     }
 
-    let backing_device_size_spec =
-        PerDeviceStringProp::ZramWritebackDeviceSize.get(zram.idx(), DEFAULT_WRITEBACK_DEVICE_SIZE);
-    let partition_stat =
-        statvfs("/data").context("failed to get /data partition stats").map_err(|e| {
-            WritebackSetupError { source: e, reason: WritebackSetupResult::WritebackSetupParseSpec }
-        })?;
-    // Fragment size isn't a commonly used term in file systems on linux, in most other cases
-    // than NFS they are equal to block size. However POSIX defines the unit of f_blocks as
-    // f_frsize.
-    // https://man7.org/linux/man-pages/man3/statvfs.3.html
-    // We prioritize following POSIX compatibility than readability on codebase here.
-    // libc::c_ulong and libc::fsblkcnt_t can be non-u64 on some platforms for statvfs fields.
-    #[allow(clippy::useless_conversion)]
-    let partition_block_size = u64::from(partition_stat.fragment_size());
-    let requested_device_size = parse_size_spec(
-        &backing_device_size_spec,
-        partition_block_size,
-        // libc::c_ulong and libc::fsblkcnt_t can be non-u64 on some platforms for statvfs fields.
-        #[allow(clippy::useless_conversion)]
-        u64::from(partition_stat.blocks()),
-        MAX_WRITEBACK_SIZE_PERCENTAGE_ALLOWED,
-    )
-    .context("failed to parse device size spec")
-    .map_err(|e| WritebackSetupError {
-        source: e,
-        reason: WritebackSetupResult::WritebackSetupParseSpec,
-    })?;
-    // libc::c_ulong and libc::fsblkcnt_t can be non-u64 on some platforms for statvfs fields.
-    #[allow(clippy::useless_conversion)]
-    let backing_device_size = mmd::zram::adjust_writeback_device_size(
-        requested_device_size,
-        U64Prop::ZramWritebackMinFreeSpaceMib.get(DEFAULT_WRITEBACK_MIN_FREE_SPACE_MIB) * MIB,
-        partition_block_size * u64::from(partition_stat.blocks_free()),
-        partition_block_size,
-    );
+    let (device_path, backing_device_size, join_handle, success_result, loop_device): (
+        PathBuf,
+        u64,
+        Option<std::thread::JoinHandle<()>>,
+        WritebackSetupResult,
+        Option<LoopDevice>,
+    ) = setup_zram_writeback_backing_device(zram)?;
     if backing_device_size == 0 {
-        warn!("zram writeback is enabled but backing device size is 0, skipping zram writeback device setup");
-        return Ok((backing_device_size, None));
+        return Ok((0, None, success_result, None));
     }
 
     mmdproperties::mmdproperties::set_actual_zram_backing_device_size(backing_device_size)
@@ -180,46 +162,6 @@ fn setup_zram_writeback(
             source: e,
             reason: WritebackSetupResult::WritebackSetupSetActualDeviceSizeFail,
         })?;
-
-    info!("setting up zram writeback device with size {backing_device_size}");
-    let writeback_device = create_zram_writeback_device::<SetupApiImpl>(
-        Path::new(ZRAM_WRITEBACK_FILE_PATH),
-        backing_device_size,
-    )
-    .map_err(|e| match e {
-        WritebackDeviceSetupError::CreateBackingFile(_) => WritebackSetupError {
-            source: e.into(),
-            reason: WritebackSetupResult::WritebackSetupCreateBackingFileFail,
-        },
-        WritebackDeviceSetupError::CreateBackingDevice(_) => WritebackSetupError {
-            source: e.into(),
-            reason: WritebackSetupResult::WritebackSetupCreateBackingDeviceFail,
-        },
-    })?;
-
-    let device_path = writeback_device.path;
-    let device_name = device_path
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .context("failed to get backing device name")
-        .map_err(|e| WritebackSetupError {
-            source: e,
-            reason: WritebackSetupResult::WritebackSetupCreateBackingDeviceFail,
-        })?;
-    if let Err(e) = clear_block_device_scheduler(device_name) {
-        warn!("failed to clear writeback device scheduler: {e:?}");
-    }
-
-    let device_name_string = device_name.to_string();
-    let join_handle = if !BoolProp::ZramWritebackUseNrTagsProp.get(false) {
-        Some(std::thread::spawn(move || {
-            if let Err(e) = configure_block_device_queue_depth(&device_name_string, "/") {
-                warn!("failed to configure device queue depth: {e:?}");
-            }
-        }))
-    } else {
-        None
-    };
 
     if am_flags::enable_zram_writeback() {
         // See comment in MmdService::new() for why we enable compressed writeback here.
@@ -243,7 +185,130 @@ fn setup_zram_writeback(
             reason: WritebackSetupResult::WritebackSetupSetWritebackDeviceFail,
         },
     )?;
-    Ok((backing_device_size, join_handle))
+    Ok((backing_device_size, join_handle, success_result, loop_device))
+}
+
+fn setup_zram_writeback_backing_device(
+    zram: &SysfsZramApiImpl,
+) -> Result<
+    (PathBuf, u64, Option<std::thread::JoinHandle<()>>, WritebackSetupResult, Option<LoopDevice>),
+    WritebackSetupError,
+> {
+    let partition_name = PerDeviceStringProp::ZramWritebackPartitionName.get(zram.idx(), "");
+    let is_partition_configured = !partition_name.is_empty();
+
+    if is_partition_configured {
+        let dev_path = PathBuf::from(PRECREATED_ZRAM_WB_PATH);
+        info!("Checking if pre-created zram writeback DM device exists: {:?}", dev_path);
+
+        if dev_path.exists() {
+            if let Ok(size) = get_block_device_size(PRECREATED_ZRAM_WB_PATH) {
+                info!("Attached pre-created zram writeback DM device, size: {}", size);
+                return Ok((
+                    dev_path,
+                    size,
+                    None,
+                    WritebackSetupResult::WritebackSetupSuccessPartition,
+                    None,
+                ));
+            } else {
+                warn!("Failed to get size of pre-created zram writeback DM device");
+            }
+        } else {
+            warn!("Pre-created zram writeback DM device not found, skipping to Loopback");
+        }
+    }
+
+    let backing_device_size_spec =
+        PerDeviceStringProp::ZramWritebackDeviceSize.get(zram.idx(), DEFAULT_WRITEBACK_DEVICE_SIZE);
+
+    let partition_stat =
+        statvfs("/data").context("failed to get /data partition stats").map_err(|e| {
+            WritebackSetupError { source: e, reason: WritebackSetupResult::WritebackSetupParseSpec }
+        })?;
+
+    #[allow(clippy::useless_conversion)]
+    let partition_block_size = u64::from(partition_stat.fragment_size());
+
+    let requested_device_size = parse_size_spec(
+        &backing_device_size_spec,
+        partition_block_size,
+        #[allow(clippy::useless_conversion)]
+        u64::from(partition_stat.blocks()),
+        MAX_WRITEBACK_SIZE_PERCENTAGE_ALLOWED,
+    )
+    .context("failed to parse device size spec")
+    .map_err(|e| WritebackSetupError {
+        source: e,
+        reason: WritebackSetupResult::WritebackSetupParseSpec,
+    })?;
+
+    #[allow(clippy::useless_conversion)]
+    let loop_size = mmd::zram::adjust_writeback_device_size(
+        requested_device_size,
+        U64Prop::ZramWritebackMinFreeSpaceMib.get(DEFAULT_WRITEBACK_MIN_FREE_SPACE_MIB) * MIB,
+        partition_block_size * u64::from(partition_stat.blocks_free()),
+        partition_block_size,
+    );
+
+    if loop_size == 0 {
+        warn!("zram writeback is enabled but backing device size is 0, skipping zram writeback device setup");
+        return Ok((
+            PathBuf::new(),
+            0,
+            None,
+            WritebackSetupResult::WritebackSetupDeviceSizeZero,
+            None,
+        ));
+    }
+
+    let loop_device = create_zram_writeback_device::<SetupApiImpl>(
+        Path::new(ZRAM_WRITEBACK_FILE_PATH),
+        loop_size,
+    )
+    .map_err(|e| match e {
+        WritebackDeviceSetupError::CreateBackingFile(_) => WritebackSetupError {
+            source: e.into(),
+            reason: WritebackSetupResult::WritebackSetupCreateBackingFileFail,
+        },
+        WritebackDeviceSetupError::CreateBackingDevice(_) => WritebackSetupError {
+            source: e.into(),
+            reason: WritebackSetupResult::WritebackSetupCreateBackingDeviceFail,
+        },
+    })?;
+
+    let path = PathBuf::from(&loop_device.path);
+
+    let device_name = path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .context("failed to get backing device name")
+        .map_err(|e| WritebackSetupError {
+            source: e,
+            reason: WritebackSetupResult::WritebackSetupCreateBackingDeviceFail,
+        })?;
+
+    if let Err(e) = clear_block_device_scheduler(device_name) {
+        warn!("failed to clear writeback device scheduler: {e:?}");
+    }
+
+    let device_name_string = device_name.to_string();
+    let handle = if !BoolProp::ZramWritebackUseNrTagsProp.get(false) {
+        Some(std::thread::spawn(move || {
+            if let Err(e) = configure_block_device_queue_depth(&device_name_string, "/") {
+                warn!("failed to configure device queue depth: {e:?}");
+            }
+        }))
+    } else {
+        None
+    };
+
+    let success_result = if is_partition_configured {
+        WritebackSetupResult::WritebackSetupSuccessLoopbackFallback
+    } else {
+        WritebackSetupResult::WritebackSetupSuccess
+    };
+    Ok((path, loop_size, handle, success_result, Some(loop_device)))
 }
 
 #[derive(thiserror::Error)]
@@ -366,23 +431,24 @@ fn setup_zram_comp_algorithm(
 fn setup_zram(
     zram: &SysfsZramApiImpl,
     zram_setup_atom: &mut ZramSetupExecuted,
-) -> anyhow::Result<Option<JoinHandle<()>>> {
+) -> anyhow::Result<(Option<JoinHandle<()>>, Option<LoopDevice>)> {
     zram_setup_atom.zram_setup_result = ZramSetupResult::ZramSetupCheckStatus;
 
     zram.setup_permissions()?;
 
+    let mut _loop_device = None;
     let join_handle = if BoolProp::ZramWritebackEnabled.get(DEFAULT_ZRAM_WRITEBACK_ENABLED) {
         match setup_zram_writeback(zram) {
-            Ok((device_size, join_handle)) => {
+            Ok((device_size, join_handle, success_result, loop_device)) => {
                 if device_size > 0 {
                     // u64 bytes in MiB should fit int64.
                     zram_setup_atom.writeback_size_mb = (device_size / MIB) as i64;
-                    zram_setup_atom.writeback_setup_result =
-                        WritebackSetupResult::WritebackSetupSuccess;
+                    zram_setup_atom.writeback_setup_result = success_result;
                 } else {
                     zram_setup_atom.writeback_setup_result =
                         WritebackSetupResult::WritebackSetupDeviceSizeZero;
                 }
+                _loop_device = loop_device;
                 join_handle
             }
             Err(e) => {
@@ -448,7 +514,7 @@ fn setup_zram(
     activate_result?;
     // u64 bytes in MiB should fit int64.
     zram_setup_atom.zram_size_mb = (zram_size / MIB) as i64;
-    Ok(join_handle)
+    Ok((join_handle, _loop_device))
 }
 
 fn configure_queue_depth(zram: &SysfsZramApiImpl) -> anyhow::Result<()> {
@@ -494,6 +560,7 @@ fn main() {
     }
 
     let mut join_handles = Vec::new();
+    let mut _loop_devices = Vec::new();
     let zram_activated = is_zram_swap_activated::<SetupApiImpl>();
     if *zram_activated.as_ref().unwrap_or(&true) {
         let mut zram_setup_atom = create_default_setup_atom();
@@ -517,7 +584,9 @@ fn main() {
             if let Err(e) = zram_setup_atom.stats_write() {
                 error!("failed to submit ZramSetupExecuted atom: {e:?}");
             }
-            join_handles.extend(setup_zram_result.expect("zram setup"));
+            let (join_handle, loop_device) = setup_zram_result.expect("zram setup");
+            join_handles.extend(join_handle);
+            _loop_devices.extend(loop_device);
         }
     }
 

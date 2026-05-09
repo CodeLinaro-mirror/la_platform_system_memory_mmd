@@ -44,17 +44,24 @@ mmd ZRAM setup can be configured using following system properties:
 *   `mmd.zram.writeback.enabled`: whether to enable ZRAM writeback. Default =
     `false`.
 *   `mmd.zram.writeback.device_size`: the size of the writeback device in bytes
-    or percentage of the data partition. The actual device size can be adjusted
-    based on available space of the data partition. Default = `1073741824` (1
-    GiB).
+    or percentage of the data partition. This property is only used for the
+    loop device solution (when `mmd.zram.writeback.partition_name` is not set).
+    The actual device size can be adjusted based on available space of the data
+    partition. Default = `1073741824` (1 GiB).
 *   `mmd.zram.writeback.min_free_space_mib`: minimum free space in MiB that
-    needs to be available after the writeback device is set up. Default = `1536`
-    (1.5 GiB).
+    needs to be available after the writeback device is set up. This property
+    is only used for the loop device solution. Default = `1536` (1.5 GiB).
+*   `mmd.zram.writeback.partition_name`: the name of the partition to use as the
+    writeback device. If set, mmd will use this dedicated partition instead of
+    a loop device on the data partition. If the specified partition cannot be
+    accessed or creation fails, mmd will automatically fall back to the loop
+    device path.
 *   `mmd.zram.writeback.use_nr_tags_prop`: When true, uses the value in
     `mmd.zram.writeback.nr_tags` to configure the queue depth of the loop device
     backing zram writeback. This is a workaround for situations where vendor
     selinux policy cannot be configured to allow mmd to directly read nr_tags
-    of the block device backing /data.
+    of the block device backing /data. This property is only used for the loop
+    device solution.
 *   `mmd.zram.writeback.nr_tags`: See `mmd.zram.writeback.use_nr_tags_prop`.
 *   `mmd.zram.recompression.enabled`: whether to enable ZRAM recompression
     feature. Default = `false`.
@@ -149,6 +156,7 @@ properties are:
 *    `mmd.zram.recompression.threshold_bytes`
 *    `mmd.zram.recompression.algorithm`
 *    `mmd.zram.writeback.device_size`
+*    `mmd.zram.writeback.partition_name`
 *    `mmd.zram.writeback.huge_idle.enabled`
 *    `mmd.zram.writeback.idle.enabled`
 *    `mmd.zram.writeback.huge.enabled`
