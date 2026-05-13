@@ -517,7 +517,7 @@ fn main() {
             if let Err(e) = zram_setup_atom.stats_write() {
                 error!("failed to submit ZramSetupExecuted atom: {e:?}");
             }
-            join_handles.extend(setup_zram_result.expect("zram setup").into_iter());
+            join_handles.extend(setup_zram_result.expect("zram setup"));
         }
     }
 
