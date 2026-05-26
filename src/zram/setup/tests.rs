@@ -160,14 +160,14 @@ fn activate_failed_swapon() {
 fn set_up_zram_backing_device_success() {
     let mock = MockContext::new();
     let backing_file_dir = tempfile::tempdir().unwrap();
-    let backing_file_path = backing_file_dir.path().join("zram_swap");
     let loop_file_path = "/dev/block/loop97";
     let writeback_device_size = 2 << 20;
 
+    // Verify the backing file is on the same fs as the backing file dir
     mock.attach_loop_device
         .expect()
-        .withf(move |path, size| {
-            std::fs::metadata(path).unwrap().len() == writeback_device_size
+        .withf(move |file, size| {
+            file.metadata().unwrap().len() == writeback_device_size
                 && *size == writeback_device_size
         })
         .returning(move |_, _| {
@@ -177,11 +177,11 @@ fn set_up_zram_backing_device_success() {
             })
         });
     assert!(create_zram_writeback_device::<MockSetupApi>(
-        &backing_file_path,
+        backing_file_dir.path(),
         writeback_device_size
     )
     .is_ok());
-    assert!(!std::fs::exists(&backing_file_path).unwrap());
+    assert!(std::fs::read_dir(backing_file_dir.path()).unwrap().next().is_none());
 }
 
 #[test]
@@ -204,7 +204,7 @@ fn set_up_zram_backing_device_failed_to_create_backing_file() {
 #[test]
 fn set_up_zram_backing_device_failed_to_create_backing_device() {
     let mut mock = MockContext::new();
-    let backing_file = tempfile::NamedTempFile::new().unwrap();
+    let backing_file_dir = tempfile::tempdir().unwrap();
 
     mock.attach_loop_device
         .expect()
@@ -213,12 +213,12 @@ fn set_up_zram_backing_device_failed_to_create_backing_device() {
 
     assert!(matches!(
         create_zram_writeback_device::<MockSetupApi>(
-            backing_file.path(),
+            backing_file_dir.path(),
             DEFAULT_WRITEBACK_DEVICE_SIZE
         ),
         Err(WritebackDeviceSetupError::CreateBackingDevice(_))
     ));
-    assert!(!std::fs::exists(backing_file).unwrap());
+    assert!(std::fs::read_dir(backing_file_dir.path()).unwrap().next().is_none());
 }
 
 #[test]

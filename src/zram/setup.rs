@@ -22,9 +22,9 @@
 mod tests;
 
 use std::fs::File;
-use std::fs::Permissions;
+use std::fs::OpenOptions;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use dm::loopdevice;
@@ -51,10 +51,7 @@ pub trait SetupApi {
     /// Read swaps areas in use.
     fn read_swap_areas() -> io::Result<String>;
     /// Set up a new loop device for a backing file with size.
-    fn attach_loop_device(
-        file_path: &Path,
-        device_size: u64,
-    ) -> anyhow::Result<loopdevice::LoopDevice>;
+    fn attach_loop_device(file: &File, device_size: u64) -> anyhow::Result<loopdevice::LoopDevice>;
 }
 
 /// The implementation of [SetupApi].
@@ -82,12 +79,9 @@ impl SetupApi for SetupApiImpl {
         std::fs::read_to_string(PROC_SWAPS_PATH)
     }
 
-    fn attach_loop_device(
-        file_path: &Path,
-        device_size: u64,
-    ) -> anyhow::Result<loopdevice::LoopDevice> {
-        loopdevice::attach(
-            file_path,
+    fn attach_loop_device(file: &File, device_size: u64) -> anyhow::Result<loopdevice::LoopDevice> {
+        loopdevice::attach_file(
+            file,
             0,
             device_size,
             &loopdevice::LoopConfigOptions { direct_io: true, writable: true, autoclear: true },
@@ -165,22 +159,22 @@ pub enum WritebackDeviceSetupError {
     CreateBackingDevice(anyhow::Error),
 }
 
-/// Create a zram backing device with provided file path and size.
+/// Create a zram backing loop device with provided file path and size.
 pub fn create_zram_writeback_device<S: SetupApi>(
     file_path: &Path,
     device_size: u64,
 ) -> std::result::Result<LoopDevice, WritebackDeviceSetupError> {
-    let swap_file =
-        File::create(file_path).map_err(WritebackDeviceSetupError::CreateBackingFile)?;
-    scopeguard::defer! {
-        let _ = std::fs::remove_file(file_path);
-    }
-    std::fs::set_permissions(file_path, Permissions::from_mode(0o600))
+    let swap_file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_DIRECT | libc::O_TMPFILE)
+        .mode(0o000)
+        .open(file_path)
         .map_err(WritebackDeviceSetupError::CreateBackingFile)?;
 
     fallocate(&swap_file, device_size).map_err(WritebackDeviceSetupError::CreateBackingFile)?;
 
-    let loop_device = S::attach_loop_device(file_path, device_size)
+    let loop_device = S::attach_loop_device(&swap_file, device_size)
         .map_err(WritebackDeviceSetupError::CreateBackingDevice)?;
 
     Ok(loop_device)

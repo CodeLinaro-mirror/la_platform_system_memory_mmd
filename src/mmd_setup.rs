@@ -63,8 +63,8 @@ use statslog_rust::zram_setup_executed::ZramSetupResult;
 
 const DEFAULT_ZRAM_WRITEBACK_ENABLED: bool = false;
 
-// In Android zram writeback file is always "/data/per_boot/zram/zram_swap".
-const ZRAM_WRITEBACK_FILE_PATH: &str = "/data/per_boot/zram/zram_swap";
+// In Android zram writeback file is an O_TMPFILE in "/data/per_boot/zram".
+const ZRAM_WRITEBACK_FILE_PATH: &str = "/data/per_boot/zram";
 
 // Default writeback device size of 1G.
 const DEFAULT_WRITEBACK_DEVICE_SIZE: &str = "1073741824";
