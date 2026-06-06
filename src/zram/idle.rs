@@ -37,7 +37,11 @@ pub trait IdleMarker {
     ///
     /// If some zram pages are not eligible for writeback/recompress may be marked as idle, this
     /// returns `false`.
-    fn ensure_idle_pages_marked(&self, idle_age: Duration) -> Result<bool, Box<dyn Error>>;
+    fn ensure_idle_pages_marked(
+        &self,
+        zram: &dyn SysfsZramApi,
+        idle_age: Duration,
+    ) -> Result<bool, Box<dyn Error>>;
 }
 
 /// [TrackedIdleMarker] marks idle pages by writing specified idle duration to
@@ -61,8 +65,12 @@ impl<Z: SysfsZramApi> IdleMarker for TrackedIdleMarker<Z> {
     /// Sets idle duration in seconds to "/sys/block/zram0/idle".
     ///
     /// Fractions of a second are truncated.
-    fn ensure_idle_pages_marked(&self, idle_age: Duration) -> Result<bool, Box<dyn Error>> {
-        match Z::set_idle(&idle_age.as_secs().to_string()) {
+    fn ensure_idle_pages_marked(
+        &self,
+        zram: &dyn SysfsZramApi,
+        idle_age: Duration,
+    ) -> Result<bool, Box<dyn Error>> {
+        match zram.set_idle(&idle_age.as_secs().to_string()) {
             Ok(()) => Ok(true),
             Err(e) => Err(Box::new(e)),
         }
@@ -88,15 +96,19 @@ impl<T: TimeApi> UntrackedIdleMarker<T> {
     ///
     /// [ensure_idle_pages_marked()] starts returning [MarkIdleResult::NotReady] until specified
     /// time has passed.
-    pub fn refresh<Z: SysfsZramApi>(&mut self) -> std::io::Result<()> {
-        Z::set_idle("all")?;
+    pub fn refresh(&mut self, zram: &dyn SysfsZramApi) -> std::io::Result<()> {
+        zram.set_idle("all")?;
         self.last_marked_at = Some(T::get_boot_time());
         Ok(())
     }
 }
 
 impl<T: TimeApi> IdleMarker for UntrackedIdleMarker<T> {
-    fn ensure_idle_pages_marked(&self, idle_age: Duration) -> Result<bool, Box<dyn Error>> {
+    fn ensure_idle_pages_marked(
+        &self,
+        _zram: &dyn SysfsZramApi,
+        idle_age: Duration,
+    ) -> Result<bool, Box<dyn Error>> {
         let Some(last_marked_at) = self.last_marked_at else {
             return Err(Box::<dyn Error>::from("last_marked_at is not set"));
         };

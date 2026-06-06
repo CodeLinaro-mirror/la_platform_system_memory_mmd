@@ -3,24 +3,19 @@ service mmd /system/bin/mmd
     user mmd
     group mmd system
     critical
-    # For calling swapon syscall
-    capabilities SYS_ADMIN
+    # For per-process writeback
+    capabilities SYS_NICE
     disabled
 
-on boot
-    chown root mmd /sys/block/zram0/recompress
-    chmod 0220 /sys/block/zram0/recompress
-    chown root mmd /sys/block/zram0/writeback_limit
-    chmod 0664 /sys/block/zram0/writeback_limit
-
-    # /sys/block/zram0/idle and /sys/block/zram0/writeback are used by the
-    # system server managing zram writeback if mmd is disabled. This is
-    # duplicated as /system/core/rootdir/init.rc. But updating the same
-    # permission is safe to do.
-    chown root system /sys/block/zram0/idle
-    chmod 0220 /sys/block/zram0/idle
-    chown root system /sys/block/zram0/writeback
-    chmod 0220 /sys/block/zram0/writeback
+# Zram setup requires permissions to the /dev/loop-control device and
+# other zram sysfs files. Doing the setup as root to avoid granting mmd
+# too many permissions for one time setup.
+service mmd_setup /system/bin/mmd_setup
+    class core
+    user root
+    group mmd system
+    oneshot
+    disabled
 
 on property:sys.boot_completed=1
     # Copy AConfig flag value to "mmd.enabled_aconfig" system property because
@@ -31,14 +26,16 @@ on property:sys.boot_completed=1
     exec /system/bin/mmd --set-property
 
 on property:mmd.enabled_aconfig=true
-    # Enable mmd daemon if the system property copied from AConfig flag by
+    # Create the directory for the zram writeback backing device file.
+    mkdir /data/per_boot/zram 0770 system mmd
+
+    # Start mmd_setep if the system property copied from AConfig flag by
     # "/system/bin/mmd --set-property" is enabled.
+    start mmd_setup
 
-    # Zram setup requires permissions to the /dev/loop-control device and
-    # other zram sysfs files. Doing the setup as root to avoid granting mmd
-    # too many permissions for one time setup.
-    # This will be a no-op if mmd zram setup is disabled via system properties.
-    exec u:r:su:s0 root -- /system/bin/mmd --setup-zram
-
+on property:mmd.setup_complete=true
     # Start mmd service after zram is set up.
     enable mmd
+
+on property:mmd.setup_complete=true && property:mmd.zram.writeback.use_nr_tags_prop=true && property:mmd.zram.writeback.nr_tags=*
+    exec_background - root mmd system -- /system/bin/mmd_setup --configure-queue-depth

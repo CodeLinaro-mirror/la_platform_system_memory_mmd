@@ -29,7 +29,7 @@ use nix::time::clock_gettime;
 
 /// [TimeApi] is the mockable interface of clock_gettime(3).
 #[cfg_attr(any(test, feature = "test_utils"), mockall::automock)]
-pub trait TimeApi {
+pub trait TimeApi: Send {
     /// Get the current monotonic time.
     fn get_monotonic_time() -> MonotonicTime;
     /// Get the current boot time.

@@ -31,6 +31,12 @@ mentioned in the ZRAM maintenance section.
 mmd ZRAM setup can be configured using following system properties:
 
 *   `mmd.zram.enabled`: whether mmd ZRAM setup is enabled. Default = `false`.
+*   `mmd.zram.num_devices`: the number of zram devices to configure. For a
+    number N, devices zram0..zramN must be present before the system sets
+    `sys.boot_completed=1`. Properties on the [per-zram device properties list](#per-zram-device-properties)
+    can be configured on a per-zram device basis. Default = `1`.
+*   `mmd.zram.device_priority`: Priority values to pass when calling
+     swapon. Default = unset.
 *   `mmd.zram.comp_algorithm`: ZRAM compression algorithm. Kernel default
     compression algorithm will be used if not specified[^zram-comp-algo].
 *   `mmd.zram.size`: ZRAM device size in bytes, or a percentage of device RAM
@@ -38,12 +44,25 @@ mmd ZRAM setup can be configured using following system properties:
 *   `mmd.zram.writeback.enabled`: whether to enable ZRAM writeback. Default =
     `false`.
 *   `mmd.zram.writeback.device_size`: the size of the writeback device in bytes
-    or percentage of the data partition. The actual device size can be adjusted
-    based on available space of the data partition. Default = `1073741824` (1
-    GiB).
+    or percentage of the data partition. This property is only used for the
+    loop device solution (when `mmd.zram.writeback.partition_name` is not set).
+    The actual device size can be adjusted based on available space of the data
+    partition. Default = `1073741824` (1 GiB).
 *   `mmd.zram.writeback.min_free_space_mib`: minimum free space in MiB that
-    needs to be available after the writeback device is set up. Default = `1536`
-    (1.5 GiB).
+    needs to be available after the writeback device is set up. This property
+    is only used for the loop device solution. Default = `1536` (1.5 GiB).
+*   `mmd.zram.writeback.partition_name`: the name of the partition to use as the
+    writeback device. If set, mmd will use this dedicated partition instead of
+    a loop device on the data partition. If the specified partition cannot be
+    accessed or creation fails, mmd will automatically fall back to the loop
+    device path.
+*   `mmd.zram.writeback.use_nr_tags_prop`: When true, uses the value in
+    `mmd.zram.writeback.nr_tags` to configure the queue depth of the loop device
+    backing zram writeback. This is a workaround for situations where vendor
+    selinux policy cannot be configured to allow mmd to directly read nr_tags
+    of the block device backing /data. This property is only used for the loop
+    device solution.
+*   `mmd.zram.writeback.nr_tags`: See `mmd.zram.writeback.use_nr_tags_prop`.
 *   `mmd.zram.recompression.enabled`: whether to enable ZRAM recompression
     feature. Default = `false`.
 *   `mmd.zram.recompression.algorithm`: ZRAM recompression algorithm. Default =
@@ -69,23 +88,25 @@ using below system properties:
 
 *   `mmd.zram.writeback.backoff_seconds`: the backoff time since the last
     writeback. Default = `600` (10 minutes).
-*   `mmd.zram.writeback.idle_min_seconds`: minimum seconds to be used for
+*   `mmd.zram.writeback.min_idle_seconds`: minimum seconds to be used for
     calculating idle page age dynamically based on memory utilization. A fixed
-    idle age will be used when this is the same as idle_max_seconds system
+    idle age will be used when this is the same as max_idle_seconds system
     property. Default = `72000` (20 hours).
-*   `mmd.zram.writeback.idle_max_seconds`: maximum seconds to be used for
+*   `mmd.zram.writeback.max_idle_seconds`: maximum seconds to be used for
     calculating idle page age dynamically based on memory utilization. A fixed
-    idle age will be used when this is the same as idle_min_seconds system
+    idle age will be used when this is the same as min_idle_seconds system
     property. Default = `90000` (25 hours).
-*   `mmd.zram.writeback.huge_enabled`: whether to enable HUGE page writeback.
+*   `mmd.zram.writeback.huge.enabled`: whether to enable HUGE page writeback.
     Default = `false`.
-*   `mmd.zram.writeback.idle_enabled`: whether to enable IDLE page writeback.
+*   `mmd.zram.writeback.idle.enabled`: whether to enable IDLE page writeback.
     Default = `true`.
-*   `mmd.zram.writeback.huge_idle_enabled`: whether to enable HUGE_IDLE page
+*   `mmd.zram.writeback.huge_idle.enabled`: whether to enable HUGE_IDLE page
     writeback. Default = `true`.
-*   `mmd.zram.writeback.min_bytes`: minimum bytes to write back in 1 round.
+*   `mmd.zram.writeback.min_bytes`: minimum bytes to write back in 1 round of
+    idle writeback.
     Default = `5242880` (5 MiB).
-*   `mmd.zram.writeback.max_bytes`: maximum bytes to write back in 1 round.
+*   `mmd.zram.writeback.max_bytes`: maximum bytes to write back in 1 round of
+    idle writeback.
     Default = `314572800` (300 MiB).
 *   `mmd.zram.writeback.max_bytes_per_day`: maximum bytes to write back in 1
     day. Default = `1073741824` (1 GiB).
@@ -98,20 +119,47 @@ using below system properties:
     recompression. Default = `1800` (30 minutes).
 *   `mmd.zram.recompression.min_idle_seconds`: minimum seconds to be used for
     calculating idle page age dynamically based on memory utilization. A fixed
-    idle age will be used when this is the same as idle_max_seconds system
+    idle age will be used when this is the same as max_idle_seconds system
     property. Default = `7200` (2 hours).
 *   `mmd.zram.recompression.max_idle_seconds`: maximum seconds to be used for
     calculating idle page age dynamically based on memory utilization. A fixed
-    idle age will be used when this is the same as idle_min_seconds system
+    idle age will be used when this is the same as min_idle_seconds system
     property. Default = `14400` (4 hours).
 *   `mmd.zram.recompression.threshold_bytes`: the minimum size in bytes of ZRAM
     pages to be considered for recompression. Default = `1024` (1 KiB).
-*   `mmd.zram.recompression.huge_enabled`: whether to enable HUGE page
+*   `mmd.zram.recompression.huge.enabled`: whether to enable HUGE page
     recompression. Default = `true`.
-*   `mmd.zram.recompression.idle_enabled`:`whether to enable IDLE page
+*   `mmd.zram.recompression.idle.enabled`: whether to enable IDLE page
     recompression. Default =`true`.
-*   `mmd.zram.recompression.huge_idle_enabled`: whether to enable HUGE_IDLE page
+*   `mmd.zram.recompression.huge_idle.enabled`: whether to enable HUGE_IDLE page
     recompression. Default = `true`.
+
+**mmd ZRAM writeback and recompression shared policies:**
+
+*   `mmd.zram.idle_page.suspend_is_idle`: whether to consider suspend duration
+    as idle page age. Default = `false`.
+
+### Per-zram device properties
+
+When `mmd.zram.num_devices` is greater than one, some properties can optionally
+be configured on a per-zram device basis by setting the property to a comma
+seperated value containing exactly `mmd.zram.num_devices` elements. Those
+properties are:
+
+*    `mmd.zram.size`
+*    `mmd.zram.comp_algorithm`
+*    `mmd.zram.device_priority`
+*    `mmd.zram.recompression.enabled`
+*    `mmd.zram.recompression.huge_idle.enabled`
+*    `mmd.zram.recompression.idle.enabled`
+*    `mmd.zram.recompression.huge.enabled`
+*    `mmd.zram.recompression.threshold_bytes`
+*    `mmd.zram.recompression.algorithm`
+*    `mmd.zram.writeback.device_size`
+*    `mmd.zram.writeback.partition_name`
+*    `mmd.zram.writeback.huge_idle.enabled`
+*    `mmd.zram.writeback.idle.enabled`
+*    `mmd.zram.writeback.huge.enabled`
 
 ### Zram idle pages tracking
 

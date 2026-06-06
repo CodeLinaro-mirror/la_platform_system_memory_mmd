@@ -1,10 +1,15 @@
 {
   "presubmit": [
     {
-      "name": "mmd_unit_tests"
+      "name": "libmmd_unit_tests"
+    }
+  ],
+  "postsubmit": [
+    {
+      "name": "libmmd_android_test"
     },
     {
-      "name": "libmmd_unit_tests"
+      "name": "mmd_unit_tests"
     }
   ]
 }

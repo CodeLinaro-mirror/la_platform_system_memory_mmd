@@ -23,6 +23,7 @@ use mmd::zram::stats::ZramIoStat;
 use mmd::zram::stats::ZramMmStat;
 use mmd::zram::writeback::Error as ZramWritebackError;
 use mmd::zram::writeback::WritebackDetails;
+use mmd::zram::writeback::WRITEBACK_PAGE_SIZE;
 use mmd::zram::SysfsZramApi;
 use mmd::zram::SysfsZramApiImpl;
 use statslog_rust::zram_bd_stat_mmd::ZramBdStatMmd;
@@ -84,27 +85,29 @@ pub fn update_writeback_metrics(
             WritebackResult::WritebackAccessWritebackLimitFail
         }
         Err(ZramWritebackError::LoadStatsError(_)) => WritebackResult::WritebackLoadStatsFail,
+        Err(ZramWritebackError::WritebackDailyLimitExceeded) => WritebackResult::WritebackSuccess,
+        Err(ZramWritebackError::WritebackNoSpace) => WritebackResult::WritebackSuccess,
     };
 
     if let Ok(details) = result {
-        let kb_per_page = get_page_size() / KB;
-        atom.writeback_huge_idle_pages = u64_to_i64(details.huge_idle.written_pages);
-        atom.writeback_idle_pages = u64_to_i64(details.idle.written_pages);
-        atom.writeback_huge_pages = u64_to_i64(details.huge.written_pages);
+        let kb_per_wb_page = WRITEBACK_PAGE_SIZE / KB;
+        atom.writeback_huge_idle_pages = u64_to_i64(details.huge_idle.written_pages_4k);
+        atom.writeback_idle_pages = u64_to_i64(details.idle.written_pages_4k);
+        atom.writeback_huge_pages = u64_to_i64(details.huge.written_pages_4k);
         if let Some(limit) = &details.limit {
-            atom.writeback_limit_kb = u64_to_i64(limit.pages.saturating_mul(kb_per_page));
+            atom.writeback_limit_kb = u64_to_i64(limit.pages_4k.saturating_mul(kb_per_wb_page));
             atom.writeback_daily_limit_kb =
-                u64_to_i64(limit.daily_pages.saturating_mul(kb_per_page));
+                u64_to_i64(limit.daily_pages_4k.saturating_mul(kb_per_wb_page));
             atom.writeback_actual_limit_kb =
-                u64_to_i64(limit.actual_pages.saturating_mul(kb_per_page));
+                u64_to_i64(limit.actual_pages_4k.saturating_mul(kb_per_wb_page));
         }
         atom.writeback_total_kb = u64_to_i64(
             (details
                 .huge_idle
-                .written_pages
-                .saturating_add(details.idle.written_pages)
-                .saturating_add(details.huge.written_pages))
-            .saturating_mul(kb_per_page),
+                .written_pages_4k
+                .saturating_add(details.idle.written_pages_4k)
+                .saturating_add(details.huge.written_pages_4k))
+            .saturating_mul(kb_per_wb_page),
         );
     }
 }
@@ -129,18 +132,36 @@ pub fn update_recompress_metrics(
 }
 
 /// Reports ZramMmStatMmd atom.
-pub fn report_zram_mm_stat() -> StatsPullResult {
-    match generate_zram_mm_stat_atom::<SysfsZramApiImpl>() {
-        Ok(atom) => vec![Box::new(atom)],
+pub fn report_zram_mm_stat(zram: &[SysfsZramApiImpl]) -> StatsPullResult {
+    let atoms = match zram.iter().map(generate_zram_mm_stat_atom).collect() {
+        Ok(atoms) => atoms,
         Err(e) => {
             error!("failed to load mm stat atom: {e:?}");
             vec![]
         }
+    };
+    atoms.into_iter().reduce(add_zram_mm_stat_atoms).map_or(vec![], |a| vec![Box::new(a)])
+}
+
+fn add_zram_mm_stat_atoms(a: ZramMmStatMmd, b: ZramMmStatMmd) -> ZramMmStatMmd {
+    ZramMmStatMmd {
+        orig_data_kb: a.orig_data_kb + b.orig_data_kb,
+        compr_data_kb: a.compr_data_kb + b.compr_data_kb,
+        mem_used_total_kb: a.mem_used_total_kb + b.mem_used_total_kb,
+        mem_limit_kb: a.mem_limit_kb + b.mem_limit_kb,
+        mem_used_max_kb: a.mem_used_max_kb + b.mem_used_max_kb,
+        same_pages_kb: a.same_pages_kb + b.same_pages_kb,
+        pages_compacted_kb: a.pages_compacted_kb + b.pages_compacted_kb,
+        huge_pages_kb: a.huge_pages_kb + b.huge_pages_kb,
+        huge_pages_since_kb: a.huge_pages_since_kb + b.huge_pages_since_kb,
+        huge_pages_removed_since_kb: a.huge_pages_removed_since_kb + b.huge_pages_removed_since_kb,
     }
 }
 
-fn generate_zram_mm_stat_atom<Z: SysfsZramApi>() -> Result<ZramMmStatMmd, mmd::zram::stats::Error> {
-    let stat = ZramMmStat::load::<Z>()?;
+fn generate_zram_mm_stat_atom<Z: SysfsZramApi>(
+    zram: &Z,
+) -> Result<ZramMmStatMmd, mmd::zram::stats::Error> {
+    let stat = ZramMmStat::load(zram)?;
     let kb_per_page = get_page_size() / KB;
     let huge_pages_kb = stat.huge_pages.unwrap_or(0).saturating_mul(kb_per_page);
     let huge_pages_since_kb = stat.huge_pages_since.unwrap_or(0).saturating_mul(kb_per_page);
@@ -160,39 +181,62 @@ fn generate_zram_mm_stat_atom<Z: SysfsZramApi>() -> Result<ZramMmStatMmd, mmd::z
 }
 
 /// Reports ZramBdStatMmd atom.
-pub fn report_zram_bd_stat() -> StatsPullResult {
-    match generate_zram_bd_stat_atom::<SysfsZramApiImpl>() {
-        Ok(atom) => vec![Box::new(atom)],
+pub fn report_zram_bd_stat(zram: &[SysfsZramApiImpl]) -> StatsPullResult {
+    let atoms = match zram.iter().map(generate_zram_bd_stat_atom).collect() {
+        Ok(atoms) => atoms,
         Err(e) => {
             error!("failed to load bd stat atom: {e:?}");
             vec![]
         }
+    };
+    atoms.into_iter().reduce(add_zram_bd_stat_atoms).map_or(vec![], |a| vec![Box::new(a)])
+}
+
+fn add_zram_bd_stat_atoms(a: ZramBdStatMmd, b: ZramBdStatMmd) -> ZramBdStatMmd {
+    ZramBdStatMmd {
+        bd_count_kb: a.bd_count_kb + b.bd_count_kb,
+        bd_reads_kb: a.bd_reads_kb + b.bd_reads_kb,
+        bd_writes_kb: a.bd_writes_kb + b.bd_writes_kb,
     }
 }
 
-fn generate_zram_bd_stat_atom<Z: SysfsZramApi>() -> Result<ZramBdStatMmd, mmd::zram::stats::Error> {
-    let stat = ZramBdStat::load::<Z>()?;
-    let kb_per_page = get_page_size() / KB;
+fn generate_zram_bd_stat_atom<Z: SysfsZramApi>(
+    zram: &Z,
+) -> Result<ZramBdStatMmd, mmd::zram::stats::Error> {
+    let stat = ZramBdStat::load(zram)?;
+    let kb_per_wb_page = WRITEBACK_PAGE_SIZE / KB;
     Ok(ZramBdStatMmd {
-        bd_count_kb: u64_to_i64(stat.bd_count_pages.saturating_mul(kb_per_page)),
-        bd_reads_kb: u64_to_i64(stat.bd_reads_pages.saturating_mul(kb_per_page)),
-        bd_writes_kb: u64_to_i64(stat.bd_writes_pages.saturating_mul(kb_per_page)),
+        bd_count_kb: u64_to_i64(stat.bd_count_pages_4k.saturating_mul(kb_per_wb_page)),
+        bd_reads_kb: u64_to_i64(stat.bd_reads_pages_4k.saturating_mul(kb_per_wb_page)),
+        bd_writes_kb: u64_to_i64(stat.bd_writes_pages_4k.saturating_mul(kb_per_wb_page)),
     })
 }
 
 /// Reports ZramIoStatMmd atom.
-pub fn report_zram_io_stat() -> StatsPullResult {
-    match generate_zram_io_stat_atom::<SysfsZramApiImpl>() {
-        Ok(atom) => vec![Box::new(atom)],
+pub fn report_zram_io_stat(zram: &[SysfsZramApiImpl]) -> StatsPullResult {
+    let atoms = match zram.iter().map(generate_zram_io_stat_atom).collect() {
+        Ok(atoms) => atoms,
         Err(e) => {
             error!("failed to load io stat atom: {e:?}");
             vec![]
         }
+    };
+    atoms.into_iter().reduce(add_zram_io_stat_atoms).map_or(vec![], |a| vec![Box::new(a)])
+}
+
+fn add_zram_io_stat_atoms(a: ZramIoStatMmd, b: ZramIoStatMmd) -> ZramIoStatMmd {
+    ZramIoStatMmd {
+        failed_reads: a.failed_reads + b.failed_reads,
+        failed_writes: a.failed_writes + b.failed_writes,
+        invalid_io: a.invalid_io + b.invalid_io,
+        notify_free: a.notify_free + b.notify_free,
     }
 }
 
-fn generate_zram_io_stat_atom<Z: SysfsZramApi>() -> Result<ZramIoStatMmd, mmd::zram::stats::Error> {
-    let stat = ZramIoStat::load::<Z>()?;
+fn generate_zram_io_stat_atom<Z: SysfsZramApi>(
+    zram: &Z,
+) -> Result<ZramIoStatMmd, mmd::zram::stats::Error> {
+    let stat = ZramIoStat::load(zram)?;
     Ok(ZramIoStatMmd {
         failed_reads: u64_to_i64(stat.failed_reads),
         failed_writes: u64_to_i64(stat.failed_writes),
@@ -246,13 +290,13 @@ mod tests {
         update_writeback_metrics(
             &mut atom,
             &Ok(WritebackDetails {
-                huge_idle: WritebackModeDetails { written_pages: 1 },
-                idle: WritebackModeDetails { written_pages: 12345 },
-                huge: WritebackModeDetails { written_pages: u64::MAX },
+                huge_idle: WritebackModeDetails { written_pages_4k: 1 },
+                idle: WritebackModeDetails { written_pages_4k: 12345 },
+                huge: WritebackModeDetails { written_pages_4k: u64::MAX },
                 limit: Some(WritebackLimitDetails {
-                    pages: 1,
-                    daily_pages: 6789,
-                    actual_pages: u64::MAX,
+                    pages_4k: 1,
+                    daily_pages_4k: 6789,
+                    actual_pages_4k: u64::MAX,
                 }),
             }),
         );
@@ -261,9 +305,9 @@ mod tests {
         assert_eq!(atom.writeback_huge_idle_pages, 1);
         assert_eq!(atom.writeback_idle_pages, 12345);
         assert_eq!(atom.writeback_huge_pages, i64::MAX);
-        let kb_per_page = get_page_size() as i64 / 1024;
-        assert_eq!(atom.writeback_limit_kb, kb_per_page);
-        assert_eq!(atom.writeback_daily_limit_kb, 6789 * kb_per_page);
+        let kb_per_wb_page = WRITEBACK_PAGE_SIZE as i64 / 1024;
+        assert_eq!(atom.writeback_limit_kb, kb_per_wb_page);
+        assert_eq!(atom.writeback_daily_limit_kb, 6789 * kb_per_wb_page);
         assert_eq!(atom.writeback_actual_limit_kb, i64::MAX);
         assert_eq!(atom.writeback_total_kb, i64::MAX);
     }
@@ -275,15 +319,15 @@ mod tests {
         update_writeback_metrics(
             &mut atom,
             &Ok(WritebackDetails {
-                huge_idle: WritebackModeDetails { written_pages: 10 },
-                idle: WritebackModeDetails { written_pages: 200 },
-                huge: WritebackModeDetails { written_pages: 3000 },
+                huge_idle: WritebackModeDetails { written_pages_4k: 10 },
+                idle: WritebackModeDetails { written_pages_4k: 200 },
+                huge: WritebackModeDetails { written_pages_4k: 3000 },
                 ..Default::default()
             }),
         );
 
-        let kb_per_page = get_page_size() as i64 / 1024;
-        assert_eq!(atom.writeback_total_kb, 3210 * kb_per_page);
+        let kb_per_wb_page = WRITEBACK_PAGE_SIZE as i64 / 1024;
+        assert_eq!(atom.writeback_total_kb, 3210 * kb_per_wb_page);
     }
 
     #[test]
@@ -316,12 +360,12 @@ mod tests {
     #[test]
     fn test_generate_zram_mm_stat_atom() {
         let _m = ZRAM_API_MTX.lock();
-        let mock = MockSysfsZramApi::read_mm_stat_context();
-        mock.expect().returning(move || {
+        let mut mock = MockSysfsZramApi::new();
+        mock.expect_read_mm_stat().returning(move || {
             Ok(format!("123456 {} 1023 1024 1235 1 {} 12345 23456", u64::MAX, u32::MAX))
         });
 
-        let result = generate_zram_mm_stat_atom::<MockSysfsZramApi>();
+        let result = generate_zram_mm_stat_atom(&mock);
 
         assert!(result.is_ok());
         let kb_per_page = get_page_size() as i64 / 1024;
@@ -341,10 +385,10 @@ mod tests {
     #[test]
     fn test_generate_zram_mm_stat_atom_without_huge_pages() {
         let _m = ZRAM_API_MTX.lock();
-        let mock = MockSysfsZramApi::read_mm_stat_context();
-        mock.expect().returning(|| Ok("12345 2 3 4 5 6 7".to_string()));
+        let mut mock = MockSysfsZramApi::new();
+        mock.expect_read_mm_stat().returning(|| Ok("12345 2 3 4 5 6 7".to_string()));
 
-        let result = generate_zram_mm_stat_atom::<MockSysfsZramApi>();
+        let result = generate_zram_mm_stat_atom(&mock);
 
         assert!(result.is_ok());
         let kb_per_page = get_page_size() as i64 / 1024;
@@ -359,16 +403,16 @@ mod tests {
     #[test]
     fn test_generate_zram_bd_stat_atom() {
         let _m = ZRAM_API_MTX.lock();
-        let mock = MockSysfsZramApi::read_bd_stat_context();
-        mock.expect().returning(move || Ok(format!("1 12345 {}", u64::MAX)));
+        let mut mock = MockSysfsZramApi::new();
+        mock.expect_read_bd_stat().returning(move || Ok(format!("1 12345 {}", u64::MAX)));
 
-        let result = generate_zram_bd_stat_atom::<MockSysfsZramApi>();
+        let result = generate_zram_bd_stat_atom(&mock);
 
         assert!(result.is_ok());
-        let kb_per_page = get_page_size() as i64 / 1024;
+        let kb_per_wb_page = WRITEBACK_PAGE_SIZE as i64 / 1024;
         let atom = result.unwrap();
-        assert_eq!(atom.bd_count_kb, kb_per_page);
-        assert_eq!(atom.bd_reads_kb, 12345 * kb_per_page);
+        assert_eq!(atom.bd_count_kb, kb_per_wb_page);
+        assert_eq!(atom.bd_reads_kb, 12345 * kb_per_wb_page);
         assert_eq!(atom.bd_writes_kb, i64::MAX);
     }
 }
