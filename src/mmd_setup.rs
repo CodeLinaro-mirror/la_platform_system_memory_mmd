@@ -576,6 +576,7 @@ fn main() {
         zram_activated.expect("zram setup");
         info!("zram is already on, skipping zram setup");
     } else {
+        let mut setup_error = None;
         join_handles.reserve_exact(num_zram_devices as usize);
         for i in 0..num_zram_devices {
             let mut zram_setup_atom = create_default_setup_atom();
@@ -584,9 +585,32 @@ fn main() {
             if let Err(e) = zram_setup_atom.stats_write() {
                 error!("failed to submit ZramSetupExecuted atom: {e:?}");
             }
-            let (join_handle, loop_device) = setup_zram_result.expect("zram setup");
-            join_handles.extend(join_handle);
-            _loop_devices.extend(loop_device);
+
+            match setup_zram_result {
+                Ok((join_handle, loop_device)) => {
+                    join_handles.extend(join_handle);
+                    _loop_devices.extend(loop_device);
+                }
+                Err(err) => setup_error = Some(err),
+            };
+        }
+
+        if let Some(setup_error) = setup_error {
+            // Early setup failures can cause zram initialization to completely
+            // fail, which can have catastrophic performance consequences. To
+            // avoid that, fall back to a simple 50% memory size zram config.
+            if !is_zram_swap_activated::<SetupApiImpl>().unwrap_or_default() {
+                error!("Zram setup failed, falling back to simple configuration");
+
+                let zram = SysfsZramApiImpl::new(0);
+                let zram_size = get_page_size() * get_page_count() / 2;
+                if let Err(err) = activate_zram::<_, SetupApiImpl>(&zram, zram_size, None) {
+                    error!("Fallback zram setup failed: {:?}", err);
+                }
+            }
+            // We've logged the error to statsd, but also panic so that the
+            // failure is very visible in logs.
+            panic!("zram setup failed: {:?}", setup_error);
         }
     }
 
