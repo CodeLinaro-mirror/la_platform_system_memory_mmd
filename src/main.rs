@@ -165,8 +165,7 @@ fn main() {
         }
     };
 
-    let mut idle_marker = ZramIdleMarker::Tracked(TrackedIdleMarker::new());
-    if zram_writeback.is_some() || zram_recompression.is_some() {
+    let use_tracked_idle_marker = if zram_writeback.is_some() || zram_recompression.is_some() {
         match is_idle_aging_supported(zram_devices.first().expect("wb/recomp with no zram?")) {
             Ok(idle_aging_supported) => {
                 if !idle_aging_supported {
@@ -174,23 +173,20 @@ fn main() {
                         "Neither CONFIG_ZRAM_MEMORY_TRACKING nor CONFIG_ZRAM_TRACK_ENTRY_ACTIME \
                         kernel config is enabled. Fallback to untracked idle page marker."
                     );
-                    let mut marker = UntrackedIdleMarker::<TimeApiImpl>::new();
-                    for zram in zram_devices.iter() {
-                        if let Err(e) = marker.refresh(zram) {
-                            error!("failed to refresh untracked idle page marker on start: {e:?}");
-                        }
-                    }
-                    idle_marker = ZramIdleMarker::Untracked(marker);
                 }
+                idle_aging_supported
             }
             Err(e) => {
                 error!(
                     "failed to check whether idle aging is supported, mmd zram maintenance is \
                     enabled but might not work properly: {e:?}"
                 );
+                false
             }
         }
-    }
+    } else {
+        false
+    };
 
     let monitor_suspend_history: bool = !BoolProp::ZramIdlePageSuspendIsIdle.get(false);
     let ctx = Arc::new(Mutex::new(ZramContext {
@@ -198,7 +194,11 @@ fn main() {
         zram_writeback,
         zram_recompression,
         suspend_history: monitor_suspend_history.then(SuspendHistory::new),
-        idle_marker,
+        idle_marker: if use_tracked_idle_marker {
+            ZramIdleMarker::Tracked(TrackedIdleMarker::new())
+        } else {
+            ZramIdleMarker::Untracked(UntrackedIdleMarker::<TimeApiImpl>::new())
+        },
         last_maintenance_at: Instant::now(),
     }));
 

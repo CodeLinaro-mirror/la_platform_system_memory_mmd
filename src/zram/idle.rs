@@ -42,6 +42,11 @@ pub trait IdleMarker {
         zram: &dyn SysfsZramApi,
         idle_age: Duration,
     ) -> Result<bool, Box<dyn Error>>;
+
+    /// Returns whether the marker has been initialized or not.
+    fn is_initialized(&self) -> bool {
+        true
+    }
 }
 
 /// [TrackedIdleMarker] marks idle pages by writing specified idle duration to
@@ -114,6 +119,11 @@ impl<T: TimeApi> IdleMarker for UntrackedIdleMarker<T> {
         };
         let now = T::get_boot_time();
         Ok(now.saturating_duration_since(last_marked_at) >= idle_age)
+    }
+
+    /// Returns true if the marker was initialized by marking ZRAM pages as idle at least once.
+    fn is_initialized(&self) -> bool {
+        self.last_marked_at.is_some()
     }
 }
 

@@ -481,6 +481,11 @@ fn handle_zram_recompression<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
     idle_marker: &dyn IdleMarker,
     atom: &mut ZramMaintenanceExecuted,
 ) -> bool {
+    if !idle_marker.is_initialized() {
+        atom.recompression_result = statslog_rust::zram_maintenance_executed::RecompressionResult::RecompressionTryMarkIdleAgain;
+        return true;
+    }
+
     let start = Instant::now();
     let result = zram_recompression.mark_and_recompress::<Z, M>(
         zram,
@@ -516,6 +521,12 @@ fn handle_zram_writeback<Z: SysfsZramApi, M: MeminfoApi, T: TimeApi>(
     idle_marker: &dyn IdleMarker,
     atom: &mut ZramMaintenanceExecuted,
 ) -> bool {
+    if !idle_marker.is_initialized() {
+        atom.writeback_result =
+            statslog_rust::zram_maintenance_executed::WritebackResult::WritebackTryMarkIdleAgain;
+        return true;
+    }
+
     let stats = match load_zram_writeback_stats(zram_devices) {
         Ok(v) => v,
         Err(e) => {
