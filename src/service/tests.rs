@@ -298,6 +298,109 @@ fn handle_zram_maintenance_untracked_marker() {
     }
 }
 
+#[test]
+fn handle_zram_maintenance_on_non_initialized_untracked_marker_writeback_only() {
+    let mut ctx = create_zram_context_with_untracked_marker();
+    let mut atom = create_default_maintenance_atom();
+    let writeback_params = Some(mmd::zram::writeback::Params::default());
+    let recompression_params = vec![None];
+
+    {
+        let ZramIdleMarker::Untracked(ref marker) = ctx.idle_marker else {
+            unreachable!();
+        };
+        assert!(!marker.is_initialized());
+    }
+
+    let mock = MockContext::new();
+    ctx.zram_devices[0].expect_set_idle().with(eq("all")).times(1).returning(|_| Ok(()));
+    mock.get_boot_time.expect().times(1).return_const(INITIAL_TIME);
+
+    handle_zram_maintenance::<_, MockMeminfoApi, _>(
+        &mut ctx,
+        &mut atom,
+        &writeback_params,
+        &recompression_params,
+    );
+
+    let ZramIdleMarker::Untracked(ref marker) = ctx.idle_marker else {
+        unreachable!();
+    };
+    assert!(marker.is_initialized());
+    assert_eq!(atom.writeback_result as i32, WritebackResult::WritebackTryMarkIdleAgain as i32);
+}
+
+#[test]
+fn handle_zram_maintenance_on_non_initialized_untracked_marker_recompression_only() {
+    let mut ctx = create_zram_context_with_untracked_marker();
+    let mut atom = create_default_maintenance_atom();
+    let writeback_params = None;
+    let recompression_params = vec![Some(mmd::zram::recompression::Params::default())];
+
+    {
+        let ZramIdleMarker::Untracked(ref marker) = ctx.idle_marker else {
+            unreachable!();
+        };
+        assert!(!marker.is_initialized());
+    }
+
+    let mock = MockContext::new();
+    ctx.zram_devices[0].expect_set_idle().with(eq("all")).times(1).returning(|_| Ok(()));
+    mock.get_boot_time.expect().times(1).return_const(INITIAL_TIME);
+
+    handle_zram_maintenance::<_, MockMeminfoApi, _>(
+        &mut ctx,
+        &mut atom,
+        &writeback_params,
+        &recompression_params,
+    );
+
+    let ZramIdleMarker::Untracked(ref marker) = ctx.idle_marker else {
+        unreachable!();
+    };
+    assert!(marker.is_initialized());
+    assert_eq!(
+        atom.recompression_result as i32,
+        RecompressionResult::RecompressionTryMarkIdleAgain as i32
+    );
+}
+
+#[test]
+fn handle_zram_maintenance_on_non_initialized_untracked_marker_writeback_and_recompression() {
+    let mut ctx = create_zram_context_with_untracked_marker();
+    let mut atom = create_default_maintenance_atom();
+    let writeback_params = Some(mmd::zram::writeback::Params::default());
+    let recompression_params = vec![Some(mmd::zram::recompression::Params::default())];
+
+    {
+        let ZramIdleMarker::Untracked(ref marker) = ctx.idle_marker else {
+            unreachable!();
+        };
+        assert!(!marker.is_initialized());
+    }
+
+    let mock = MockContext::new();
+    ctx.zram_devices[0].expect_set_idle().with(eq("all")).times(1).returning(|_| Ok(()));
+    mock.get_boot_time.expect().times(1).return_const(INITIAL_TIME);
+
+    handle_zram_maintenance::<_, MockMeminfoApi, _>(
+        &mut ctx,
+        &mut atom,
+        &writeback_params,
+        &recompression_params,
+    );
+
+    let ZramIdleMarker::Untracked(ref marker) = ctx.idle_marker else {
+        unreachable!();
+    };
+    assert!(marker.is_initialized());
+    assert_eq!(atom.writeback_result as i32, WritebackResult::WritebackTryMarkIdleAgain as i32);
+    assert_eq!(
+        atom.recompression_result as i32,
+        RecompressionResult::RecompressionTryMarkIdleAgain as i32
+    );
+}
+
 // If there are idle pages, which is applicable for zram writeback, remaining even after zram
 // writeback, handle_zram_maintenance() does not refresh idle marker but tries to write back the
 // idle pages at the next handle_zram_maintenance().

@@ -58,6 +58,28 @@ fn test_tracked_idle_marker_ensure_idle_pages_marked() {
 }
 
 #[test]
+fn test_tracked_idle_marker_is_initialized() {
+    let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
+    assert!(idle_marker.is_initialized());
+}
+
+#[test]
+fn test_untracked_idle_marker_is_initialized() {
+    let mut mock = MockContext::new();
+    let mut idle_marker = UntrackedIdleMarker::<MockTimeApi>::new();
+    assert!(!idle_marker.is_initialized());
+
+    mock.zram.expect_set_idle().with(eq("all")).times(1).returning(|_| Ok(()));
+    mock.get_boot_time
+        .expect()
+        .times(1)
+        .return_const(BootTime::from_duration(Duration::from_secs(100)));
+
+    idle_marker.refresh(&mock.zram).unwrap();
+    assert!(idle_marker.is_initialized());
+}
+
+#[test]
 fn test_tracked_idle_marker_ensure_idle_pages_marked_in_seconds() {
     let mut mock = MockContext::new();
     let idle_marker = TrackedIdleMarker::<MockSysfsZramApi>::new();
